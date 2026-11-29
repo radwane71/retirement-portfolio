@@ -1562,8 +1562,8 @@ function runBalanceMaintenance() {
     return;
   }
   const spent = rows.reduce((sum, row) => sum + row.cost, 0);
-  result.innerHTML = `<p class="small">قيمة الأسهم في الخطة: <b>${formatSAR(spent)}</b> ر.س
-    · المتبقي نقداً: <b>${formatSAR(budget - spent)}</b> ر.س</p>
+  result.innerHTML = `<p class="small">قيمة الأسهم في الخطة: <b>${formatSAR(spent)}</b>
+    · المتبقي نقداً: <b>${formatSAR(budget - spent)}</b></p>
     <div class="table-wrap"><table>
       <thead><tr><th>السهم</th><th>الوزن الحالي</th><th>الحصة النظرية (ر.س)</th>
         <th>عدد الأسهم</th><th>قيمة الشراء (ر.س)</th><th>الحالة</th></tr></thead>
@@ -2056,12 +2056,9 @@ function runRebalancing() {
     resultEl.innerHTML = `<div class="stack">
       ${noteHtml(noSelection ? '☝️' : '⚠️', noSelection
         ? `لم تختر أي سهم للتوزيع. القائمة الكاملة باقية أدناه؛ اختر سهماً أو أكثر ليحسب المحرك الخطة.`
-        : `المبلغ غير كافٍ لشراء ولو سهم واحد من الأسهم المختارة.
-        <div class="small text-muted">أدنى سعر بين المرشحين: ${(() => {
-          // تجاهل من لا سعر مرجعي له (سهم مخطّط بلا entry/تجميع/عادلة) وإلا ظهر «0»
-          const px = allocationCandidates.map(c => +c.current_price).filter(v => v > 0);
-          return px.length ? formatSAR(Math.min(...px)) : 'غير متاح';
-        })()}</div>`, 'warn')}
+        : budget < MIN_BUY_SAR
+          ? `مؤجل للدفعة القادمة: ${formatSAR(budget)} تبقى نقداً لأن الحد الأدنى لكل عملية شراء هو ${formatSAR(MIN_BUY_SAR)}.`
+          : `لا توجد عملية شراء قابلة للتنفيذ ضمن الأسهم المختارة. المتبقي نقداً: ${formatSAR(budget)}.`, 'warn')}
       ${capNote}
       ${candidatePickerHtml}
       ${scopeNote}
