@@ -20,6 +20,12 @@ const t = (n, cond, extra) => { cond ? ok++ : bad++;
 // مولّد التقرير يبدأ عند القسم الأول
 const REP = S.slice(S.indexOf("h2('1. "));
 
+t('البيانات الخام تحتفظ بالسجلات المؤرشفة والتوزيعات المستقبلية',
+  /dumpTable\('transactions [^']+', rawTransactions\)/.test(REP)
+  && /dumpTable\('dividends [^']+', rawDividendRecords\)/.test(REP)
+  && /dumpTable\('cashflow_entries [^']+', rawCashflows\)/.test(REP)
+  && /const dividends = dividendRecords\.filter\(d => dividendFlowDate/.test(S));
+
 // ── ① كل جدول في النسخة له قسم في التقرير ──
 const tables = (S.match(/const TABLES = \[([\s\S]*?)\];/) || [])[1] || '';
 const tblNames = [...tables.matchAll(/'([a-z_]+)'/g)].map(m => m[1]);

@@ -1545,12 +1545,11 @@ async function exportMonthlyReviewMD() {
     const fetchTable = (table, order) =>
       fetchAllRows(table, q => {
         let x = q.eq(ownerColOf(table), user.id);
-        if (['transactions', 'dividends', 'cashflow_entries'].includes(table)) x = x.eq('is_archived', false);
         return order ? x.order(order, { ascending: true }) : x;
       });
 
     setStatus('md-export-status', 'info', 'جارٍ تحميل البيانات…');
-    const [holdings, transactions, dividendRecords, cashflows, snapshots,
+    const [holdings, rawTransactions, rawDividendRecords, rawCashflows, snapshots,
            assets, liabilities, realEstate, stockTargets, sectorTargets,
            watchlist, tasks, userStocks, reviewLog, portfolioCashRows,
            reviewAttachments] = await Promise.all([
@@ -1571,6 +1570,9 @@ async function exportMonthlyReviewMD() {
       fetchTable('portfolio_cash'),
       fetchTable('review_log_attachments', 'created_at'),
     ]);
+    const transactions = rawTransactions.filter(t => t.is_archived === false);
+    const dividendRecords = rawDividendRecords.filter(d => d.is_archived === false);
+    const cashflows = rawCashflows.filter(c => c.is_archived === false);
     const dividendAsOf = new Date();
     const dividends = dividendRecords.filter(d => dividendFlowDate(d, dividendAsOf));
 
@@ -4795,9 +4797,9 @@ async function exportMonthlyReviewMD() {
       };
 
       dumpTable('holdings — الحيازات', holdings);
-      dumpTable('transactions — المعاملات', transactions);
-      dumpTable('dividends — التوزيعات', dividends);
-      dumpTable('cashflow_entries — التدفقات النقدية', cashflows);
+      dumpTable('transactions — المعاملات', rawTransactions);
+      dumpTable('dividends — التوزيعات', rawDividendRecords);
+      dumpTable('cashflow_entries — التدفقات النقدية', rawCashflows);
       dumpTable('net_worth_snapshots — لقطات صافي الثروة', snapshots);
       dumpTable('nw_assets — الأصول', assets);
       dumpTable('nw_liabilities — الالتزامات', liabilities);
