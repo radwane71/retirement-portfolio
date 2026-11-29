@@ -1,4 +1,4 @@
-// يتحقّق من م.54 (نقاط الأولوية) وم.57 (حدّ الشراء وعدد الأسماء) وم.53/55.
+// يتحقّق من م.54 (نقاط الأولوية) وم.57 (حدّ الشراء بلا سقف أسماء) وم.53/55.
 const fs = require('fs'), vm = require('vm');
 const path = require('path');
 const ROOT = path.join(__dirname, '..') + path.sep;
@@ -74,11 +74,11 @@ function priorityCtx({ cats = {}, vals = {} } = {}) {
   t('ومنطقة عادل مسموحة',         P('A', 5, 110).blockedByZone, false);
 }
 
-// ═══ م.57 — حدّ الشراء وعدد الأسماء ═══
+// ═══ م.57 — حدّ الشراء بلا سقف لعدد الأسماء ═══
 {
   const ctx = { console, Math, Object, Array, Number, isFinite, JSON,
     formatSAR: v => Math.round(v).toLocaleString('en-US'),
-    MIN_BUY_SAR: C.MIN_BUY_SAR, MAX_NAMES_PER_BATCH: C.MAX_NAMES_PER_BATCH };
+    MIN_BUY_SAR: C.MIN_BUY_SAR };
   vm.createContext(ctx);
   vm.runInContext('const _batchCut = [];\n' + grab('applyExecutionLimits') + '\n' + grab('dropBelowMin')
                 + '\nglobalThis.__cut = _batchCut;', ctx);
@@ -90,10 +90,9 @@ function priorityCtx({ cats = {}, vals = {} } = {}) {
     { ticker: 'D', name: 'د', priority: 4,  effScore: 1 },
   ];
   const keep = ctx.applyExecutionLimits(cands);
-  t('م.57 يبقى اسمان فقط', keep.length, C.MAX_NAMES_PER_BATCH);
-  t('…وهما الأعلى نقاطاً', keep.map(x => x.ticker).join(''), 'AB');
-  t('…والباقي يُعلَن لا يُحذف', ctx.__cut.length, 2);
-  t('…بسبب مذكور', /خارج أعلى 2 نقاطاً/.test(ctx.__cut[0].why), true);
+  t('…وتمرّ أربعة أسماء مؤهلة', keep.length, 4);
+  t('…مع بقاء ترتيب النقاط', keep.map(x => x.ticker).join(''), 'ABCD');
+  t('…ولا يؤجَّل اسم بسبب العدد', ctx.__cut.length, 0);
 
   // الحدّ الأدنى
   ctx.__cut.length = 0;
@@ -138,9 +137,8 @@ function priorityCtx({ cats = {}, vals = {} } = {}) {
     hasDE(/out\.adds\.sort\(\(a, b\) => \(b\.points \|\| 0\) - \(a\.points \|\| 0\)\)/), true);
   t('م.57 حدّ الشراء 2,000 لا 500', hasDE(/gapPct > 0 && sar >= MIN_BUY_SAR/), true);
   t('…والبيع يبقى على حدّه الأدنى', hasDE(/gapPct < 0 && sar >= PLAN_MIN_SAR/), true);
-  t('م.57 الدفعة اسمان', hasDE(/out\.adds\.length > MAX_NAMES_PER_BATCH/), true);
-  t('…والمؤجَّل يخرج من «تحتاج»', hasDE(/out\.needed -= \(o\.sar \|\| 0\)/), true);
-  t('…ويُعرَض ببنده', hasDE(/مؤجَّل للدفعة القادمة — م\.57/), true);
+  t('م.57 لا يقصّ أو يؤجّل أوامر التجميع بعد ترتيبها',
+    hasDE(/out\.adds\.slice\(|out\.adds\.length\s*>\s*MAX_NAMES_PER_BATCH/), false);
   // ⚠️ اسمان مختلفان لمعنيين مختلفين — لا يُدمجان
   t('نقاط م.54 ليست حقل priority', hasDE(/لا تخلطها بحقل/), true);
 }

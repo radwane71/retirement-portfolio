@@ -413,7 +413,6 @@ const DATA_TAG = {
 
 // ── م.57: تكاليف التنفيذ ──
 const MIN_BUY_SAR = 2000;      // الحد الأدنى لأي عملية شراء
-const MAX_NAMES_PER_BATCH = 2; // الحد الأقصى للأسماء في الدفعة الشهرية
 
 // ── م.1: الدورة ──
 const CYCLE_DAYS = 183;        // ستة أشهر — مراجعة شاملة
@@ -623,7 +622,7 @@ if (typeof module !== 'undefined' && module.exports) {
     GOAL_MONTHLY_INCOME, GOAL_PORTFOLIO, GOAL_FIRE, MONTHLY_INJECTION, INJECTION_START,
     DIV_GROWTH_WEIGHTED, ASSUMED_YIELD,
     HORIZON_YEAR, ACCUM_END_YEAR, TRANSITION_END_YEAR, WITHDRAW_START_YEAR,
-    FRESH_DAYS, DATA_TAG, MIN_BUY_SAR, MAX_NAMES_PER_BATCH, CYCLE_DAYS, QUARTER_DAYS,
+    FRESH_DAYS, DATA_TAG, MIN_BUY_SAR, CYCLE_DAYS, QUARTER_DAYS,
     OVERRIDE_VALID_DAYS, RATING_DIMS,
     GOV_EXPOSURE, GOV_DEFAULT, govExposure,
     OIL_BETA_SECTOR, OIL_BETA_DEFAULT, OIL_BETA_BANDS, oilBeta,

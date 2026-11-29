@@ -206,12 +206,12 @@ A(55, 'code',   'ممنوعات التوجيه — سدافكو وغيرها',
   inF('js/constitution.js', /'2270': 'سدافكو/) && inF('js/targets.js', /isNoAccumulate\(tk\)/)
   && inF('js/targets.js', /c\.blockedByZone/), 'سدافكو + المناطق 🟡🔴');
 A(56, 'engine', 'غياب المؤهلين — 3 أشهر نقداً كحد أقصى', true, 'قاعدة سلوك');
-A(57, 'code',   'تكاليف التنفيذ — 2,000 ر.س وسهمان',
-  inF('js/constitution.js', /MIN_BUY_SAR = 2000/) && inF('js/constitution.js', /MAX_NAMES_PER_BATCH = 2/)
+A(57, 'code',   'تكاليف التنفيذ — 2,000 ر.س وعدد أسماء غير محدود',
+  inF('js/constitution.js', /MIN_BUY_SAR = 2000/) && !inF('js/constitution.js', /MAX_NAMES_PER_BATCH/)
   && inF('js/targets.js', /function applyExecutionLimits/) && inF('js/targets.js', /function dropBelowMin/)
   && inF('js/decision-engine.js', /sar >= MIN_BUY_SAR/)
-  && inF('js/decision-engine.js', /out\.adds\.length > MAX_NAMES_PER_BATCH/),
-  'مفروضة في المحرّكين مع إعلان المؤجَّل');
+  && !inF('js/decision-engine.js', /out\.adds\.length > MAX_NAMES_PER_BATCH/),
+  'الحد الأدنى مفروض في المحرّكين بلا قصّ عددي للأسماء');
 A(58, 'code',   'التصحيح بالضخ قبل البيع',
   inF('js/constitution.js', /لا بيع \(م\.49 و58\)/), 'deviationBandOf');
 

@@ -2144,14 +2144,8 @@ function buildTargetPlan(valAware) {
   });
 
   out.trims.sort((a, b) => (b.forced === a.forced ? b.sar - a.sar : (b.forced ? 1 : -1)));
-  // م.54 — الترتيب بنقاط الدستور، وم.57 — الدفعة الواحدة اسمان
+  // م.54 — الترتيب بنقاط الدستور؛ م.57 لا يفرض حداً لعدد الأسماء
   out.adds.sort((a, b) => (b.points || 0) - (a.points || 0));
-  if (out.adds.length > MAX_NAMES_PER_BATCH) {
-    out.batchDeferred = out.adds.slice(MAX_NAMES_PER_BATCH);
-    out.adds = out.adds.slice(0, MAX_NAMES_PER_BATCH);
-    // المؤجَّل لا يُحتسب في «تحتاج X ر.س»: لن تنفّذه هذه الدفعة
-    out.batchDeferred.forEach(o => { out.needed -= (o.sar || 0); });
-  }
   out.exits.sort((a, b) => b.sar - a.sar);
   return out;
 }
@@ -2385,10 +2379,9 @@ function renderTargetPlan() {
     ${p.batchDeferred.length ? `<h4 class="de-d-h">③ب مؤجَّل للدفعة القادمة — م.57 (${p.batchDeferred.length})</h4>
       <div class="note" data-state="warn" style="margin-bottom:8px">
         <span class="ic">📦</span>
-        <div>الحدّ الأقصى <b>${MAX_NAMES_PER_BATCH}</b> اسمين في الدفعة الواحدة، والحدّ الأدنى للشراء
-        <b>${SAR(MIN_BUY_SAR)}</b> ر.س — «تجزئة الضخّ على خمسة أسماء تولّد خمس عمولات وتُضعف الأثر».
-        هذه <b>لم تسقط من خطتك</b>: ترتيبها بنقاط م.54 (العجز × الفئة × منطقة السعر)
-        وتأخذ دورها في الدفعة التالية. ومبالغها <b>خارج</b> حساب «تحتاج».</div>
+        <div>لا يوجد حدّ ثابت لعدد الأسماء في الدفعة، والحدّ الأدنى للشراء
+        <b>${SAR(MIN_BUY_SAR)}</b> ر.س. هذه <b>لم تسقط من خطتك</b>، ومبالغها
+        <b>خارج</b> حساب «تحتاج» لأنها لم تستوفِ الحد الأدنى الفعلي للعملية.</div>
       </div>
       ${p.batchDeferred.map(o => line(o, 'add')).join('')}` : ''}
     ${block('④ مؤجَّل — الفجوة قائمة والتنفيذ ممنوع الآن', p.deferred, 'defer')}
