@@ -2491,7 +2491,7 @@ async function exportMonthlyReviewMD() {
         stockPerf[tk] = {
           name: '', buyShares: 0, buyCostTotal: 0,
           sellShares: 0, sellRevTotal: 0,
-          grantShares: 0, divTotal: 0,
+          grantShares: 0, divTotal: 0, trades: [],
         };
       });
 
@@ -2499,6 +2499,7 @@ async function exportMonthlyReviewMD() {
         const e = stockPerf[t.ticker];
         if (!e) return;
         e.name = e.name || t.name || '';
+        e.trades.push(t);
         // Use t.total for buy cost (includes commission+VAT) — consistent with performance.js
         if (t.type === 'buy')   { e.buyShares += +t.shares; e.buyCostTotal += +t.total; }
         if (t.type === 'sell')  { e.sellShares += +t.shares; e.sellRevTotal += +t.total; }
@@ -2525,9 +2526,7 @@ async function exportMonthlyReviewMD() {
         const costBasis  = holding ? +holding.shares * +holding.avg_price : 0;
         const mktVal     = holding ? +holding.shares * +holding.current_price : 0;
         const unrealPnL  = mktVal - costBasis;
-        // realized: revenue from sells minus cost of sold shares at avg price
-        const soldCost   = avgCost > 0 ? e.sellShares * avgCost : 0;
-        const realPnL    = e.sellRevTotal - soldCost;
+        const realPnL    = walkWAC(e.trades).realized;
         const yoc        = costBasis > 0 ? e.divTotal / costBasis * 100 : 0;
         const totalReturn = unrealPnL + realPnL + e.divTotal;
 
