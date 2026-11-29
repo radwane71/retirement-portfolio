@@ -745,8 +745,8 @@ function evaluateHolding(h, ctx) {
     weight, cap, price, value, assetType, zones, taskType,
     taskConflict: (taskConflicts[h.ticker] || 0) > 1 ? taskConflicts[h.ticker] : null,
     sustain: sus, targetWeight, hasTarget: hasExplicitTarget,
-    entryPrice: tgt.entry_price != null ? +tgt.entry_price : null,
-    exitPrice:  tgt.exit_price  != null ? +tgt.exit_price  : null,
+    entryPrice: zones?.accumulate ?? null,
+    exitPrice:  zones?.liquidate  ?? null,
     gaps, specialNote: note,
     fairValue: val && val.fair ? val.fair.avg : null, valDate: val ? val.date : null,
     valFair: val && val.fair ? val.fair : null, valInputs: val ? val.inputs : null,
@@ -1009,8 +1009,8 @@ async function init() {
 
 async function loadAll() {
   const [rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal] = await Promise.all([
-    supabaseClient.from('holdings').select('ticker, name, sector, shares, avg_price, current_price, target_weight, price_updated_at, price_manual').order('ticker'),
-    supabaseClient.from('stock_targets').select('ticker, target_pct, entry_price, exit_price'),
+    supabaseClient.from('holdings').select('ticker, name, sector, shares, avg_price, current_price, price_updated_at, price_manual').order('ticker'),
+    supabaseClient.from('stock_targets').select('ticker, target_pct'),
     loadUserSetting(ENGINE_STORE_KEY),
     supabaseClient.from('portfolio_tasks')
       .select('ticker, type, accumulate_at, target_price, trim_from, trim_to, liquidate_above, status, updated_at, created_at')
@@ -1255,14 +1255,12 @@ async function loadAll() {
   taskConflicts = resolvedTasks.conflicts;
   Object.values(resolvedTasks.byTicker).forEach(t => {
     const tk = t.ticker;
-    const num = v => (v != null && +v > 0 ? +v : null);
+    const zone = portfolioTaskZone(t);
     taskZones[tk] = {
-      // AUDIT-FIX (2026-08): مهام التجميع القديمة تخزّن السعر في target_price —
-      // نفس fallback صفحة المهام (accumulate_at ?? target_price) حتى لا تضيع إشارة شراء.
-      accumulate: num(t.accumulate_at ?? (t.type === 'accumulation' ? t.target_price : null)),
-      trimFrom:   num(t.trim_from),
-      trimTo:     num(t.trim_to),
-      liquidate:  num(t.liquidate_above),
+      accumulate: zone.entry_price,
+      trimFrom:   zone.trim_from,
+      trimTo:     zone.trim_to,
+      liquidate:  zone.exit_price,
     };
     taskTypes[tk] = t.type || null;
   });
@@ -3426,7 +3424,7 @@ function openDetailCard(ticker) {
     kv('تكلفة الحيازة', formatNum(fin.costBasis)),
     kv('القيمة السوقية', formatNum(fin.mktVal)),
     kv('ر/خ غير محقق', `<span style="color:${fin.unreal >= 0 ? '#10b981' : '#ef4444'}">${sign(fin.unreal)} (${formatNum(fin.unrealPct)}%)</span>`),
-    kv('ر/خ محقق (مبيعات)', sign(fin.realized)),
+    kv('ربح البيع (دون التوزيعات)', sign(fin.realized)),
     kv('إجمالي الأرباح الموزعة', formatNum(fin.divTotal)),
     kv('العائد على التكلفة YOC', formatNum(fin.yoc) + '%'),
     kv('العائد الفعلي السنوي XIRR', fin.xirr != null

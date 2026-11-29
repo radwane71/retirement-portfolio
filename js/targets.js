@@ -393,7 +393,6 @@ async function loadAll() {
   stockZones    = {};
   (stRes.data || []).forEach(r => {
     stockTargets[r.ticker] = +r.target_pct;
-    stockZones[r.ticker]   = { entry_price: r.entry_price ?? null, exit_price: r.exit_price ?? null };
   });
   sectorTargets = {};
   (secRes.data || []).forEach(r => { sectorTargets[r.sector] = +r.target_pct; });
@@ -410,10 +409,12 @@ async function loadAll() {
   const resolvedTasks = resolveActivePortfolioTasks(taskRes.data || []);
   Object.values(resolvedTasks.byTicker).forEach(t => {
     taskMap[t.ticker] = t.type;
+    const zone = portfolioTaskZone(t);
     taskZonesMap[t.ticker] = {
-      accumulate_at:   t.accumulate_at   ?? null,
-      trim_from:       t.trim_from       ?? null,
-      liquidate_above: t.liquidate_above ?? null,
+      accumulate_at: zone.entry_price,
+      trim_from: zone.trim_from,
+      trim_to: zone.trim_to,
+      liquidate_above: zone.exit_price,
     };
   });
   const duplicateTaskTickers = Object.keys(resolvedTasks.conflicts);
@@ -1204,16 +1205,10 @@ async function saveAllTargets() {
   });
 
   const rows = allTickers.map(ticker => {
-    const tz = taskZonesMap[ticker] || {};
-    // AUDIT-FIX (2026-07): إن لم توجد مهمة نشطة للرمز نحافظ على المناطق السعرية
-    // المخزنة أصلاً في stock_targets بدل الكتابة فوقها بـ null (كانت تُمسح عند كل حفظ)
-    const existing = stockZones[ticker] || {};
     return {
       user_id:     user.id,
       ticker,
       target_pct:  +(document.getElementById(stInputId(ticker))?.value || 0),
-      entry_price: tz.accumulate_at   ?? existing.entry_price ?? null,
-      exit_price:  tz.liquidate_above ?? existing.exit_price  ?? null,
     };
   });
 

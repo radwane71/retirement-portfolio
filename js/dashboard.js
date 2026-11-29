@@ -473,7 +473,7 @@ async function loadAllData() {
     // التلقائية جزئية: أسهم+نقد+عقار فقط)، مع count حقيقي لعدد اللقطات
     supabaseClient.from('net_worth_snapshots').select('total_value, date, notes', { count: 'exact' }).order('date', { ascending: false }).limit(24),
     supabaseClient.from('real_estate').select('current_value, status').eq('is_active', true),
-    supabaseClient.from('stock_targets').select('ticker, target_pct, entry_price, exit_price'),
+    supabaseClient.from('stock_targets').select('ticker, target_pct'),
     supabaseClient.from('sector_targets').select('sector, target_pct'),
     supabaseClient.from('portfolio_cash').select('amount, updated_at').limit(1).maybeSingle(),
     supabaseClient.from('portfolio_tasks')
@@ -517,7 +517,8 @@ async function loadAllData() {
   const resolvedTasks = resolveActivePortfolioTasks(rTasks?.data || []);
   Object.values(resolvedTasks.byTicker).forEach(t => {
     stockTaskMap[t.ticker] = t.type;
-    if (t.trim_from != null) trimZonesMap[t.ticker] = +t.trim_from;
+    const zone = portfolioTaskZone(t);
+    if (zone.trim_from != null) trimZonesMap[t.ticker] = zone.trim_from;
   });
   const duplicateTaskTickers = Object.keys(resolvedTasks.conflicts);
   if (duplicateTaskTickers.length) showToast(`⚠️ مهام نشطة مكررة: ${duplicateTaskTickers.join('، ')} — استُخدم الأحدث`, 'warning');
@@ -570,13 +571,11 @@ async function loadAllData() {
   } catch (_) { zeroTargets = new Set(); }
   (rSt.data || []).forEach(r => {
     stockTargets[r.ticker] = +r.target_pct;
-    stockZones[r.ticker]   = { entry_price: r.entry_price ?? null, exit_price: r.exit_price ?? null };
   });
-  // portfolio_tasks هو المصدر الصحيح للمناطق السعرية — يُطغى على stock_targets
+  // portfolio_tasks هو المصدر الوحيد للمناطق السعرية.
   Object.values(resolvedTasks.byTicker).forEach(t => {
-    if (!stockZones[t.ticker]) stockZones[t.ticker] = { entry_price: null, exit_price: null };
-    if (t.accumulate_at   != null) stockZones[t.ticker].entry_price = +t.accumulate_at;
-    if (t.liquidate_above != null) stockZones[t.ticker].exit_price  = +t.liquidate_above;
+    const zone = portfolioTaskZone(t);
+    stockZones[t.ticker] = { entry_price: zone.entry_price, exit_price: zone.exit_price };
   });
   holdings.forEach(h => {
     if (stockTargets[h.ticker] !== undefined) h.target_weight = stockTargets[h.ticker];
@@ -1092,7 +1091,7 @@ async function loadAllData() {
 async function reloadHoldings() {
   const [rH, rSt, rTasks] = await Promise.all([
     supabaseClient.from('holdings').select('*').order('ticker'),
-    supabaseClient.from('stock_targets').select('ticker, target_pct, entry_price, exit_price'),
+    supabaseClient.from('stock_targets').select('ticker, target_pct'),
     supabaseClient.from('portfolio_tasks')
       .select('id,type,ticker,status,accumulate_at,target_price,trim_from,trim_to,liquidate_above,updated_at,created_at')
       .eq('status', 'active')
@@ -1114,13 +1113,11 @@ async function reloadHoldings() {
   } catch (_) { /* الموجود يبقى */ }
   (stData || []).forEach(r => {
     stockTargets[r.ticker] = +r.target_pct;
-    stockZones[r.ticker]   = { entry_price: r.entry_price ?? null, exit_price: r.exit_price ?? null };
   });
   Object.values(reloadResolvedTasks.byTicker).forEach(t => {
-    if (!stockZones[t.ticker]) stockZones[t.ticker] = { entry_price: null, exit_price: null };
-    if (t.accumulate_at   != null) stockZones[t.ticker].entry_price = +t.accumulate_at;
-    if (t.liquidate_above != null) stockZones[t.ticker].exit_price  = +t.liquidate_above;
-    if (t.trim_from       != null && !trimZonesMap[t.ticker]) trimZonesMap[t.ticker] = +t.trim_from;
+    const zone = portfolioTaskZone(t);
+    stockZones[t.ticker] = { entry_price: zone.entry_price, exit_price: zone.exit_price };
+    if (zone.trim_from != null) trimZonesMap[t.ticker] = zone.trim_from;
   });
   holdings = (hData || []).map(h => {
     if (stockTargets[h.ticker] !== undefined) h.target_weight = stockTargets[h.ticker];
@@ -3773,7 +3770,7 @@ function renderBreakEvenCard() {
         <div class="small bold text-muted">تحليل الأداء</div>
         ${kvsHtml([
           row('ر/خ غير محقق (تغير السعر فقط)', `${unrealizedPnL >= 0 ? '✅' : '❌'} ${formatSAR(unrealizedPnL)}`),
-          row('ر/خ محقق من المبيعات', `${realizedPnL >= 0 ? '✅' : '❌'} ${formatSAR(realizedPnL)}`),
+          row('ربح البيع (دون التوزيعات)', `${realizedPnL >= 0 ? '✅' : '❌'} ${formatSAR(realizedPnL)}`),
           row('مساهمة الأرباح الموزعة', formatSAR(totalDivAll)),
         ])}
       </div>
@@ -3788,7 +3785,7 @@ function renderBreakEvenCard() {
     // كل مكوّن كنسبة من رأس المال المنشغل
     const components = [
       { label: 'ر/خ ورقي (القيمة السوقية)', value: unrealizedPnL, color: seriesColor(1) },
-      { label: 'ر/خ محقق من المبيعات',      value: realizedPnL,   color: seriesColor(2) },
+      { label: 'ربح البيع (دون التوزيعات)', value: realizedPnL, color: seriesColor(2) },
       { label: 'أرباح موزعة مستلمة',        value: totalDivAll,   color: seriesColor(5) },
     ];
 
@@ -4406,7 +4403,7 @@ async function confirmSync() {
         user_id: userId, ticker, name: calc.name,
         sector: sectorMap[ticker] || '',
         shares: +calc.shares.toFixed(4), avg_price: txAvg,
-        current_price: txAvg, target_weight: 0
+        current_price: txAvg
       }]);
     }
     upserted++;
@@ -4661,7 +4658,7 @@ function showCardInfo(key) {
         <p class="info-note">📌 قيمة المنح تُحسب بسعر السوق الحالي — لأنها أسهم مجانية تحتسب كعائد.</p>`
     },
     'realized': {
-      title: '✅ الربح / الخسارة المحقق من البيع',
+      title: '✅ ربح / خسارة البيع المحققة — دون التوزيعات',
       body: `
         <p>هذا الرقم يُحسب من صفقات البيع الفعلية — ما تحقق فعلاً في جيبك.</p>
         <div class="info-formula">
@@ -4673,7 +4670,7 @@ function showCardInfo(key) {
           (شامل العمولة والضريبة) <strong>كما كان لحظة كل بيع</strong> — لا متوسطاً نهائياً<br>
           إجمالي ر/خ المحقق = <strong class="${(s.realizedPnL||0) >= 0 ? 'text-success' : 'text-danger'}">${(s.realizedPnL||0) >= 0 ? '+' : ''}${formatSAR(s.realizedPnL||0, true)}</strong>
         </div>
-        <p class="info-note">✅ هذه الطريقة الزمنية الدقيقة، ومطابقة لرقم «الربح المحقق» في صفحة سجل المعاملات.</p>`
+        <p class="info-note">📌 هذا فرق البيع فقط. صفحة المعاملات تعرض «العائد الكلي للصفقة المغلقة» بعد إضافة التوزيعات المخصصة؛ لذلك قد يختلف الرقمان عمداً.</p>`
     },
     'total-return': {
       title: '🧮 إجمالي الربح منذ البداية',

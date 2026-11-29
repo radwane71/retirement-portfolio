@@ -1573,6 +1573,7 @@ async function exportMonthlyReviewMD() {
 
     // النقد غير المستثمر (صف واحد عادةً)
     const portfolioCash = portfolioCashRows.reduce((s, c) => s + (+c.amount || 0), 0);
+    const activeTaskState = resolveActivePortfolioTasks(tasks.filter(t => t.status === 'active'));
 
     // ── الإعدادات المتزامنة — نُفضّل مصدر الحقيقة (user_settings) ثم الكاش المحلي ──
     // M-2: use userLsKey so we read this user's data on shared devices
@@ -2138,8 +2139,8 @@ async function exportMonthlyReviewMD() {
     }
 
     if (stockTargets.length) {
-      h3('أهداف الأسهم (مع مناطق الشراء والبيع)');
-      p('**entry_price** = سعر منطقة الشراء المستهدف | **exit_price** = سعر منطقة البيع المستهدف');
+      h3('أهداف الأسهم (مع خطة السعر النشطة)');
+      p('مصدر خطة السعر: **المهمة النشطة للسهم** — وهو نفس المصدر في Dashboard وTargets ومحرك القرار.');
       const stRows = stockTargets
         .sort((a, b) => +b.target_pct - +a.target_pct)
         .map(st => {
@@ -2147,24 +2148,28 @@ async function exportMonthlyReviewMD() {
           const curr = h && totalMktNow > 0 ? (+h.shares * +h.current_price) / totalMktNow * 100 : 0;
           const curP = h ? +h.current_price : 0;
           const diff = curr - +st.target_pct;
+          const task = activeTaskState.byTicker[String(st.ticker || '').trim().toUpperCase()] || null;
+          const zone = portfolioTaskZone(task);
           // إشارة منطقة الشراء/البيع بناءً على السعر الحالي
           let zoneSignal = '—';
-          if (st.entry_price && curP > 0) {
-            if (curP <= +st.entry_price) zoneSignal = '🟢 في منطقة الشراء';
-            else if (st.exit_price && curP >= +st.exit_price) zoneSignal = '🔴 في منطقة البيع';
-            else zoneSignal = `فوق منطقة الشراء (${SAR(curP)} > ${SAR(+st.entry_price)})`;
+          if (curP > 0) {
+            if (zone.exit_price && curP >= zone.exit_price) zoneSignal = '🔴 في منطقة التصفية';
+            else if (zone.trim_from && curP >= zone.trim_from) zoneSignal = '🟡 في منطقة التخفيف';
+            else if (zone.entry_price && curP <= zone.entry_price) zoneSignal = '🟢 في منطقة التجميع';
+            else if (zone.entry_price) zoneSignal = `فوق منطقة التجميع (${SAR(curP)} > ${SAR(zone.entry_price)})`;
           }
           return [
             st.ticker, PCT(+st.target_pct), PCT(curr),
             (diff >= 0 ? '+' : '') + PCT(diff),
             Math.abs(diff) > 1.5 ? (diff > 0 ? '⚖️ تخفيف' : '🟢 تجميع') : '✅ ضمن الهدف',
-            st.entry_price ? SAR(+st.entry_price) : '—',
-            st.exit_price  ? SAR(+st.exit_price)  : '—',
+            zone.entry_price ? SAR(zone.entry_price) : '—',
+            zone.trim_from   ? SAR(zone.trim_from)   : '—',
+            zone.exit_price  ? SAR(zone.exit_price)  : '—',
             curP > 0 ? SAR(curP) : '—',
             zoneSignal,
           ];
         });
-      p(mdTable(['الرمز','الهدف %','الحالي %','الفرق','حالة الوزن','سعر الشراء','سعر البيع','السعر الحالي','منطقة السعر'], stRows));
+      p(mdTable(['الرمز','الهدف %','الحالي %','الفرق','حالة الوزن','التجميع','التخفيف','التصفية','السعر الحالي','منطقة السعر'], stRows));
     }
 
     // ADDED 2026-08-22: تواريخ تحديد الأهداف وموعد إعادة دراستها (صفحة الأهداف).
@@ -2361,7 +2366,7 @@ async function exportMonthlyReviewMD() {
     p(`إجمالي تكلفة الحيازات      : ${SAR(totalCostBasis)} ر.س`);
     p(`إجمالي القيمة السوقية       : ${SAR(totalMktValue)} ر.س`);
     p(`ر/خ غير محقق               : ${(totalUnrealPnL >= 0 ? '+' : '') + SAR(totalUnrealPnL)} ر.س  (${PCT(totalCostBasis > 0 ? totalUnrealPnL / totalCostBasis * 100 : 0)})`);
-    p(`ر/خ محقق من المبيعات        : ${(totalRealPnL >= 0 ? '+' : '') + SAR(totalRealPnL)} ر.س`);
+    p(`ربح البيع (دون توزيعات) : ${(totalRealPnL >= 0 ? '+' : '') + SAR(totalRealPnL)} ر.س`);
     p(`XIRR (العائد الداخلي السنوي): ${xirrResult != null ? (xirrResult >= 0 ? '+' : '') + xirrResult.toFixed(2) + '%' : 'غير محتسب (بيانات غير كافية)'}`);
     p(`--- الأرباح الموزعة ---`);
     p(`إجمالي الأرباح (كل الأوقات) : ${SAR(totalDivAll)} ر.س`);
@@ -2556,7 +2561,7 @@ async function exportMonthlyReviewMD() {
         if (currentRows.length) {
           p(mdTable(
             ['الرمز','الاسم','الأسهم','متوسط التكلفة','تكلفة الحيازة','القيمة السوقية',
-             'ر/خ ورقي','ر/خ محقق','أرباح موزعة','YOC%','إجمالي العائد'],
+             'ر/خ ورقي','ربح البيع (دون توزيعات)','أرباح موزعة','YOC%','إجمالي العائد'],
             currentRows
           ));
         }
@@ -2570,7 +2575,7 @@ async function exportMonthlyReviewMD() {
             SAR(r.divTotal),
             (r.totalReturn >= 0 ? '+' : '') + SAR(r.totalReturn),
           ]);
-          p(mdTable(['الرمز','الاسم','ر/خ محقق','أرباح موزعة','إجمالي العائد'], clRows));
+          p(mdTable(['الرمز','الاسم','ربح البيع (دون توزيعات)','أرباح موزعة','إجمالي العائد'], clRows));
         }
       } else {
         p('_لا توجد بيانات أداء._');
@@ -5175,7 +5180,7 @@ async function exportMonthlyReviewMD() {
       row('تكلفة الحيازات', SAR(_totalCost) + ' ر.س', 'ما دفعته فعلاً مقابل ما تملكه الآن');
       row('ربح/خسارة ورقية', (unrealNow >= 0 ? '+' : '') + SAR(unrealNow) + ' ر.س',
           unrealNow >= 0 ? 'مكسب غير محقَّق — لا يصير نقداً إلا بالبيع' : 'خسارة غير محقَّقة — ليست سبب بيع بذاتها (§8)');
-      row('ربح/خسارة محقَّقة', (realizedNow >= 0 ? '+' : '') + SAR(realizedNow) + ' ر.س', 'نتيجة صفقات البيع المُغلقة فعلياً');
+      row('ربح/خسارة البيع المحقَّقة', (realizedNow >= 0 ? '+' : '') + SAR(realizedNow) + ' ر.س', 'فرق البيع دون التوزيعات؛ التوزيعات تظهر في السطر التالي');
       row('إجمالي التوزيعات المستلمة', SAR(_totalDiv) + ' ر.س', 'دخل نقدي فعلي دخل جيبك منذ البداية');
       row('الدخل التوزيعي المتوقع', SAR(_fwd?.total || 0) + ' ر.س/سنة', `أي ${SAR(fwdMonthly)} ر.س شهرياً بمعدل التوزيع الحالي`);
       row('هدف الدخل الشهري', goalM ? SAR(goalM) + ' ر.س' : 'غير مسجّل',

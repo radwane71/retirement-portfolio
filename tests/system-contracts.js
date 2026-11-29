@@ -27,10 +27,24 @@ const resolved = ctx.resolveActivePortfolioTasks(sample);
 test('آخر تحديث هو المرجع', resolved.byTicker['2222']?.id === 'b');
 test('الرمز يُوحّد قبل الحسم', Object.keys(resolved.byTicker).length === 1);
 test('التكرار يظهر كتعارض', resolved.conflicts['2222'] === 2);
+const zoneSrc = utils.match(/function portfolioTaskZone\(task\) \{[\s\S]*?\n\}/)?.[0];
+test('دالة خطة السعر المشتركة موجودة', !!zoneSrc);
+vm.runInContext(zoneSrc, ctx);
+const oldZone = ctx.portfolioTaskZone({ type: 'accumulation', target_price: 42, trim_from: 55, liquidate_above: 70 });
+test('مهمة التجميع القديمة تحتفظ بسعرها', oldZone.entry_price === 42);
+test('التخفيف والتصفية يخرجان من المرجع نفسه', oldZone.trim_from === 55 && oldZone.exit_price === 70);
 
 for (const file of ['js/targets.js', 'js/dashboard.js', 'js/decision-engine.js']) {
   test(`${file} يستخدم الحسم المشترك`, read(file).includes('resolveActivePortfolioTasks('));
 }
+for (const file of ['js/targets.js', 'js/dashboard.js', 'js/decision-engine.js', 'js/settings.js']) {
+  test(`${file} يستخدم خطة السعر المشتركة`, read(file).includes('portfolioTaskZone('));
+}
+const businessJs = ['js/targets.js', 'js/dashboard.js', 'js/decision-engine.js', 'js/settings.js'].map(read).join('\n');
+test('لا صفحة قرار تقرأ نطاقات stock_targets القديمة', !/\b(?:st|tgt)\.(?:entry_price|exit_price)\b/.test(businessJs));
+test('صفحة المعاملات تسمّي المقياس الشامل عائداً كلياً', read('js/transactions.js').includes('العائد الكلي للصفقة المغلقة'));
+test('اللوحة تعلن أن ربح البيع دون توزيعات', read('js/dashboard.js').includes('دون التوزيعات'));
+test('التقرير يفصل ربح البيع عن التوزيعات', read('js/settings.js').includes('ربح/خسارة البيع المحقَّقة'));
 test('اللوحة تفشل بإغلاق عند خطأ مصدر', read('js/dashboard.js').includes('requiredSupaErrors(['));
 test('الأهداف لا تنسخ الوزن إلى holdings', !/from\('holdings'\)\.update\(\{\s*target_weight/.test(read('js/targets.js')));
 
@@ -69,7 +83,8 @@ for (const asset of ['utils', 'constitution']) {
     if (m) versions.set(file, m[1]);
   }
   test(`إصدار ${asset}.js موحّد في ${versions.size} صفحة`, new Set(versions.values()).size === 1);
-  test(`${asset}.js يحمل إصدار النشرة الحالية`, [...versions.values()].every(v => v === '20261129b'));
+  const expected = asset === 'utils' ? '20261129d' : '20261129b';
+  test(`${asset}.js يحمل إصدار النشرة الحالية`, [...versions.values()].every(v => v === expected));
 }
 
 console.log(`\n${ok} passed, ${bad} failed`);

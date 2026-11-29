@@ -416,6 +416,18 @@ function resolveActivePortfolioTasks(rows) {
   return { byTicker, conflicts, ordered: clean };
 }
 
+function portfolioTaskZone(task) {
+  const positive = value => value != null && Number.isFinite(+value) && +value > 0 ? +value : null;
+  if (!task) return { entry_price: null, trim_from: null, trim_to: null, exit_price: null };
+  return {
+    // المهام القديمة قد تخزّن سعر التجميع في target_price.
+    entry_price: positive(task.accumulate_at ?? (task.type === 'accumulation' ? task.target_price : null)),
+    trim_from:   positive(task.trim_from),
+    trim_to:     positive(task.trim_to),
+    exit_price:  positive(task.liquidate_above),
+  };
+}
+
 // Supabase-js لا يرفض Promise عند خطأ PostgREST؛ يعيد {data:null,error}.
 // لذلك Promise.all/Promise.allSettled وحدهما لا يحميان من تحويل مصدر متعذر إلى [].
 function requiredSupaErrors(namedResults) {
@@ -1071,7 +1083,7 @@ const INLINE_EDIT_ALLOWLIST = {
   real_estate:      new Set(['current_value','status','name','type','purchase_value','monthly_rental','purchase_date']),
   dividends:        new Set(['amount','date','year','month','ticker','name','notes']),
   cashflow_entries: new Set(['amount','date','type','notes','description']),
-  stock_targets:    new Set(['target_pct','entry_price','exit_price','notes']),
+  stock_targets:    new Set(['target_pct','notes']),
   sector_targets:   new Set(['target_pct']),
   life_goals:       new Set(['title','target_amount','saved_amount','target_date','notes','status','priority']),
   salary_entries:   new Set(['amount','date','notes','type','description']),
@@ -1093,7 +1105,7 @@ const INLINE_POSITIVE_FIELDS = new Set([
 // حقول تقبل الصفر لكن ليس السالب (سعر المنحة 0 مشروع، إيجار 0 مشروع)
 const INLINE_NONNEG_FIELDS = new Set([
   'price','monthly_rental','value','saved_amount','target_pct',
-  'entry_price','exit_price','target_price',
+  'target_price',
 ]);
 
 function enableInlineEditing(tbody, postSaveFn) {
@@ -1502,7 +1514,7 @@ async function recomputeHoldingFromTx(userId, ticker) {
   const avgPrice    = wac.avg;
 
   const { data: existing } = await supabaseClient
-    .from('holdings').select('id, current_price, sector, target_weight')
+    .from('holdings').select('id, current_price, sector')
     .eq('user_id', userId).eq('ticker', ticker).maybeSingle();
 
   if (totalShares <= 0) {
@@ -1530,7 +1542,6 @@ async function recomputeHoldingFromTx(userId, ticker) {
       shares:       +totalShares.toFixed(6),
       avg_price:    +avgPrice.toFixed(4),
       current_price: +avgPrice.toFixed(4),
-      target_weight: 0,
     }]);
   }
 }

@@ -202,7 +202,7 @@
     <div class="stats-grid" id="perf-kpis">
       <div class="stat-card"><div class="label">مراكز مفتوحة <span class="eng-label">Open</span></div><div class="value num text-success" id="pk-open">—</div><div class="sub">سهم نشط</div></div>
       <div class="stat-card"><div class="label">مراكز مغلقة <span class="eng-label">Closed</span></div><div class="value num text-muted" id="pk-closed">—</div><div class="sub">صفقات منتهية</div></div>
-      <div class="stat-card"><button class="info-btn" type="button" onclick="showCardInfo('kpi-realized')">ⓘ</button><div class="label">إجمالي ر/خ محقق <span class="eng-label">Realized P&amp;L</span></div><div class="value num" id="pk-realized">—</div><div class="sub">من صفقات البيع</div></div>
+      <div class="stat-card"><button class="info-btn" type="button" onclick="showCardInfo('kpi-realized')">ⓘ</button><div class="label">ربح البيع المحقق <span class="eng-label">Sale P&amp;L</span></div><div class="value num" id="pk-realized">—</div><div class="sub">دون التوزيعات</div></div>
       <div class="stat-card"><button class="info-btn" type="button" onclick="showCardInfo('kpi-unrealized')">ⓘ</button><div class="label">ر/خ غير محقق <span class="eng-label">Unrealized P&amp;L</span></div><div class="value num" id="pk-unrealized">—</div><div class="sub">على المراكز الحالية</div></div>
     </div>
 
@@ -325,7 +325,7 @@
               <th>الرمز</th><th>الاسم</th>
               <th>تاريخ الفتح</th><th>تاريخ الإغلاق</th><th>مدة الاحتفاظ</th>
               <th>الأسهم</th><th>تكلفة الشراء</th><th>عائد البيع</th>
-              <th>ر/خ محقق</th><th>ر/خ %</th>
+              <th>ربح البيع</th><th>ر/خ %</th>
               <th>أرباح مستلمة</th><th>إجمالي العائد</th>
             </tr>
           </thead>
@@ -507,12 +507,12 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <script src="js/supabase.js?v=20260826b"></script>
   <script src="js/auth.js?v=20260826b"></script>
-  <script src="js/utils.js?v=20261129b"></script>
+  <script src="js/utils.js?v=20261129d"></script>
   <script src="js/constitution.js?v=20261129b"></script>
   <script src="js/constitution-data.js?v=20260826b"></script>
   <script src="js/tadawul-data.js?v=20260826b"></script>
   <script src="js/declutter.js?v=20260827a"></script>
   <script src="js/navtoggle.js?v=20260826b"></script>
-  <script src="js/performance.js?v=20260827a"></script>
+  <script src="js/performance.js?v=20261129d"></script>
 </body>
 </html>
