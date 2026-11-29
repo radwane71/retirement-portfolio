@@ -34,9 +34,10 @@ function grab(name) {
   const blocked = ctx.tgMaintenancePlan([{ ...positions[0], blockReason: 'خروج' }, ...positions.slice(1)], 10000);
   t('الحصة المحظورة تبقى نقداً ولا تتغير حصص البقية', blocked.map(r => r.executableCost).join(), '0,3000,2000');
   const missing = ctx.tgMaintenancePlan([{ weight: 50, current_price: null }, positions[1]], 10000);
-  t('السعر الناقص لا يحجب الحصة ونقص مجموع الأهداف يبقي الفرق نقداً',
-    missing[0].quantity === null && missing.map(r => r.ideal).join() === '5000,3000', true);
-  t('مجموع الأهداف فوق 100% يرفض الحساب', ctx.tgMaintenancePlan([...positions, { weight: 1 }], 10000), null);
+  t('السعر الناقص لا يحجب الحصة وكامل الإيداع يقسّم على الأهداف دون 100%',
+    missing[0].quantity === null && missing.map(r => r.ideal).join() === '6250,3750', true);
+  const over = ctx.tgMaintenancePlan([{ weight: 60 }, { weight: 40 }, { weight: 20 }], 12000.01);
+  t('مجموع فوق 100% يقسم كامل الإيداع مع تسوية الهللة', over.map(r => r.ideal).join(), '6000.01,4000,2000');
   const twenty = ctx.tgMaintenancePlan(Array.from({ length: 20 }, () => ({ weight: 5, current_price: 900 })), 48000);
   t('تعرض جميع المراكز العشرين ولو تعذّر تنفيذها بعد تقريب عدد الأسهم',
     twenty.length === 20 && twenty.every(r => r.ideal === 2400 && r.cost === 1800 && r.executableCost === 0), true);

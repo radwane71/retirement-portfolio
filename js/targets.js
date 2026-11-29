@@ -1518,12 +1518,13 @@ function tgMaintenancePlan(positions, budget) {
   if (!Number.isSafeInteger(budgetCents) || budgetCents <= 0) return [];
   const targets = positions.filter(h => Number.isFinite(h.weight) && h.weight > 0);
   const total = targets.reduce((sum, h) => sum + h.weight, 0);
-  if (total > 100 + 1e-8) return null;
   let cumulativeWeight = 0;
   let assigned = 0;
-  return targets.map(h => {
+  return targets.map((h, index) => {
     cumulativeWeight += h.weight;
-    const cumulativeCents = Math.round(budgetCents * Math.min(cumulativeWeight, 100) / 100);
+    const cumulativeCents = index === targets.length - 1
+      ? budgetCents
+      : Math.round(budgetCents * (cumulativeWeight / total));
     const ideal = (cumulativeCents - assigned) / 100;
     assigned = cumulativeCents;
     const price = +h.current_price;
@@ -1557,10 +1558,6 @@ function runBalanceMaintenance() {
     return { ...h, ticker, weight, blockReason };
   });
   const rows = tgMaintenancePlan(positions, budget);
-  if (rows === null) {
-    result.textContent = 'إجمالي الأوزان المستهدفة يتجاوز 100%. عدّل الأهداف لتصبح ضمن 100% ثم احفظها.';
-    return;
-  }
   if (!rows.length) {
     result.textContent = 'لا توجد أوزان مستهدفة محفوظة أكبر من صفر.';
     return;
@@ -1568,7 +1565,6 @@ function runBalanceMaintenance() {
   const assigned = rows.reduce((sum, row) => sum + row.ideal, 0);
   const spent = rows.reduce((sum, row) => sum + row.executableCost, 0);
   result.innerHTML = `<p class="small">إجمالي الحصص: <b>${formatSAR(assigned)}</b>
-    · غير مخصص حسب الأهداف: <b>${formatSAR(budget - assigned)}</b>
     · قيمة الشراء القابلة للتنفيذ: <b>${formatSAR(spent)}</b>
     · المتبقي نقداً: <b>${formatSAR(budget - spent)}</b></p>
     <div class="table-wrap"><table>
