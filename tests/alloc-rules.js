@@ -22,19 +22,24 @@ function grab(name) {
 {
   const ctx = vm.createContext({ MIN_BUY_SAR: C.MIN_BUY_SAR });
   vm.runInContext(grab('tgMaintenancePlan'), ctx);
-  const positions = [50, 30, 20].map(shares => ({ shares, current_price: 100 }));
+  const positions = [50, 30, 20].map(weight => ({ weight, current_price: 100 }));
   const plan = ctx.tgMaintenancePlan(positions, 10000);
-  t('الحفاظ على التوازن: الحصص حسب الوزن الحالي', plan.map(r => r.ideal).join(), '5000,3000,2000');
+  t('الحفاظ على التوازن: الحصص حسب الوزن المستهدف', plan.map(r => r.ideal).join(), '5000,3000,2000');
   t('الحفاظ على التوازن: كل المراكز قابلة للتنفيذ في المثال', plan.map(r => r.quantity).join(), '50,30,20');
   t('دفعة 500 تبقى نقداً وتظهر فيها جميع الحصص', ctx.tgMaintenancePlan(positions, 500)
-    .map(r => [r.ideal, r.cost].join(':')).join(), '250:0,150:0,100:0');
+    .map(r => [r.ideal, r.executableCost].join(':')).join(), '250:0,150:0,100:0');
+  const repriced = ctx.tgMaintenancePlan([{ ...positions[0], current_price: 80 }, ...positions.slice(1)], 800);
+  t('تظل الحصة والكمية المقدرة ظاهرتين تحت حد الشراء',
+    [repriced[0].ideal, repriced[0].quantity, repriced[0].cost, repriced[0].executableCost].join(), '400,5,400,0');
   const blocked = ctx.tgMaintenancePlan([{ ...positions[0], blockReason: 'خروج' }, ...positions.slice(1)], 10000);
-  t('الحصة المحظورة تبقى نقداً ولا تتغير حصص البقية', blocked.map(r => r.cost).join(), '0,3000,2000');
-  const missing = ctx.tgMaintenancePlan([...positions, { shares: 1, current_price: null }], 10000);
-  t('السعر الناقص يمنع احتساب أوزان من بيانات جزئية', missing.length === 4 && missing.every(r => r.ideal === null && r.cost === 0), true);
-  const twenty = ctx.tgMaintenancePlan(Array.from({ length: 20 }, () => ({ shares: 1, current_price: 900 })), 48000);
+  t('الحصة المحظورة تبقى نقداً ولا تتغير حصص البقية', blocked.map(r => r.executableCost).join(), '0,3000,2000');
+  const missing = ctx.tgMaintenancePlan([{ weight: 50, current_price: null }, positions[1]], 10000);
+  t('السعر الناقص لا يحجب الحصة ونقص مجموع الأهداف يبقي الفرق نقداً',
+    missing[0].quantity === null && missing.map(r => r.ideal).join() === '5000,3000', true);
+  t('مجموع الأهداف فوق 100% يرفض الحساب', ctx.tgMaintenancePlan([...positions, { weight: 1 }], 10000), null);
+  const twenty = ctx.tgMaintenancePlan(Array.from({ length: 20 }, () => ({ weight: 5, current_price: 900 })), 48000);
   t('تعرض جميع المراكز العشرين ولو تعذّر تنفيذها بعد تقريب عدد الأسهم',
-    twenty.length === 20 && twenty.every(r => r.ideal === 2400 && r.cost === 0), true);
+    twenty.length === 20 && twenty.every(r => r.ideal === 2400 && r.cost === 1800 && r.executableCost === 0), true);
 }
 
 // ═══ دفعة قابلة للتنفيذ: العدد تحكمه الميزانية لا سقف ثابت ═══
