@@ -138,7 +138,7 @@ const t = (n, got, want) => {
 // ═══ الثوابت الرقمية تطابق الدستور نصّاً ═══
 {
   const fs = require('fs');
-  const DOC = fs.readFileSync('C:/Users/User/retirement-portfolio/CLAUDE.md', 'utf8');
+  const DOC = fs.readFileSync(ROOT + 'CLAUDE.md', 'utf8');
   t('م.7 الدخل 6,000 في النصّ', /6,000 ريال/.test(DOC), true);
   t('…والثابت يطابقه', C.GOAL_MONTHLY_INCOME, 6000);
   t('م.7 الضخ 8,000 في النصّ', /8,000 ريال/.test(DOC), true);
