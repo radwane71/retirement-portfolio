@@ -19,6 +19,24 @@ function grab(name) {
   }
 }
 
+{
+  const ctx = vm.createContext({ MIN_BUY_SAR: C.MIN_BUY_SAR });
+  vm.runInContext(grab('tgMaintenancePlan'), ctx);
+  const positions = [50, 30, 20].map(shares => ({ shares, current_price: 100 }));
+  const plan = ctx.tgMaintenancePlan(positions, 10000);
+  t('الحفاظ على التوازن: الحصص حسب الوزن الحالي', plan.map(r => r.ideal).join(), '5000,3000,2000');
+  t('الحفاظ على التوازن: كل المراكز قابلة للتنفيذ في المثال', plan.map(r => r.quantity).join(), '50,30,20');
+  t('دفعة 500 تبقى نقداً وتظهر فيها جميع الحصص', ctx.tgMaintenancePlan(positions, 500)
+    .map(r => [r.ideal, r.cost].join(':')).join(), '250:0,150:0,100:0');
+  const blocked = ctx.tgMaintenancePlan([{ ...positions[0], blockReason: 'خروج' }, ...positions.slice(1)], 10000);
+  t('الحصة المحظورة تبقى نقداً ولا تتغير حصص البقية', blocked.map(r => r.cost).join(), '0,3000,2000');
+  const missing = ctx.tgMaintenancePlan([...positions, { shares: 1, current_price: null }], 10000);
+  t('السعر الناقص يمنع احتساب أوزان من بيانات جزئية', missing.length === 4 && missing.every(r => r.ideal === null && r.cost === 0), true);
+  const twenty = ctx.tgMaintenancePlan(Array.from({ length: 20 }, () => ({ shares: 1, current_price: 900 })), 48000);
+  t('تعرض جميع المراكز العشرين ولو تعذّر تنفيذها بعد تقريب عدد الأسهم',
+    twenty.length === 20 && twenty.every(r => r.ideal === 2400 && r.cost === 0), true);
+}
+
 // ═══ دفعة قابلة للتنفيذ: العدد تحكمه الميزانية لا سقف ثابت ═══
 {
   const ctx = { console, Math, Object, Array, Number, String, isFinite, JSON,

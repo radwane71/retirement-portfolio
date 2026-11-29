@@ -466,6 +466,7 @@ async function loadAll() {
 
   renderStockTargets();
   renderSectorTargets();
+  runBalanceMaintenance();
 }
 
 // ── حساب وزن السهم الحالي ──────────────────────────────────
@@ -1505,6 +1506,76 @@ function _staleValBadge(ts) {
   return '';
 }
 
+function tgSustainFailed(ticker) {
+  const cfg = engineCfg[ticker] || {};
+  const coverage = cfg.divCoverage || ({ yes: 'covered', no: 'weak' })[cfg.divCovered];
+  const fundamentals = cfg.fundamentals || ({ yes: 'healthy', no: 'soft' })[cfg.fundHealthy];
+  return coverage === 'uncovered' || fundamentals === 'deteriorating';
+}
+
+function tgMaintenancePlan(positions, budget) {
+  const budgetCents = Math.round(budget * 100);
+  if (!Number.isSafeInteger(budgetCents) || budgetCents <= 0) return [];
+  const owned = positions.filter(h => +h.shares > 0);
+  const priceMissing = owned.some(h => !Number.isFinite(+h.current_price) || +h.current_price <= 0);
+  const total = owned.reduce((sum, h) => sum + (+h.shares * +h.current_price), 0);
+  let cumulativeValue = 0;
+  let assigned = 0;
+  return owned.map((h, i) => {
+    if (priceMissing) return { ...h, weight: null, ideal: null, quantity: 0, cost: 0,
+      reason: +h.current_price > 0 ? 'تنتظر اكتمال أسعار المحفظة' : 'سعر السهم غير متاح' };
+    const value = +h.shares * +h.current_price;
+    cumulativeValue += value;
+    const cumulativeCents = i === owned.length - 1 ? budgetCents : Math.round(budgetCents * (cumulativeValue / total));
+    const ideal = (cumulativeCents - assigned) / 100;
+    assigned = cumulativeCents;
+    const price = +h.current_price;
+    const ratio = ideal / price;
+    const quantity = Math.floor(ratio + Number.EPSILON * ratio);
+    const cost = Math.round(quantity * price * 100) / 100;
+    const reason = h.blockReason || (cost < MIN_BUY_SAR ? 'مؤجل: قيمة الأسهم الصحيحة دون الحد الأدنى' : '');
+    return { ...h, weight: value / total * 100, ideal, quantity: reason ? 0 : quantity,
+      cost: reason ? 0 : cost, reason };
+  });
+}
+
+function runBalanceMaintenance() {
+  const result = document.getElementById('maintenance-result');
+  const budget = Math.round(Number(document.getElementById('maintenance-budget')?.value) * 100) / 100;
+  if (!result) return;
+  if (!Number.isSafeInteger(Math.round(budget * 100)) || budget < 0.01) {
+    result.textContent = 'أدخل مبلغ الضخ الشهري لعرض التقسيمة.';
+    return;
+  }
+  const positions = holdings.map(h => {
+    const ticker = h.ticker;
+    let blockReason = '';
+    if (isBanned(ticker) || isNoAccumulate(ticker)) blockReason = 'السهم مستبعد من الشراء';
+    else if (isZeroTarget(ticker) || taskMap[ticker] === 'liquidation' || tgDeferredExits[ticker]) blockReason = 'السهم ضمن خطة الخروج';
+    else if (tgSustainFailed(ticker)) blockReason = 'لم يجتز بوابة الاستدامة';
+    else if (tgPriorityOf(ticker, 0, +h.current_price).blockedByZone) blockReason = 'السعر في منطقة تخفيف أو تصفية';
+    return { ...h, blockReason };
+  });
+  const rows = tgMaintenancePlan(positions, budget);
+  if (!rows.length) {
+    result.textContent = 'لا توجد مراكز مملوكة لحساب الأوزان.';
+    return;
+  }
+  const spent = rows.reduce((sum, row) => sum + row.cost, 0);
+  result.innerHTML = `<p class="small">قيمة الأسهم في الخطة: <b>${formatSAR(spent)}</b> ر.س
+    · المتبقي نقداً: <b>${formatSAR(budget - spent)}</b> ر.س</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>السهم</th><th>الوزن الحالي</th><th>الحصة النظرية (ر.س)</th>
+        <th>عدد الأسهم</th><th>قيمة الشراء (ر.س)</th><th>الحالة</th></tr></thead>
+      <tbody>${rows.map(row => `<tr>
+        <td>${esc(row.ticker)} · ${esc(row.name || row.ticker)}</td>
+        <td>${row.weight === null ? '—' : row.weight.toFixed(2) + '%'}</td>
+        <td>${row.ideal === null ? '—' : formatSAR(row.ideal)}</td>
+        <td>${row.quantity}</td><td>${formatSAR(row.cost)}</td>
+        <td>${esc(row.reason || 'قابل للتنفيذ')}</td></tr>`).join('')}</tbody>
+    </table></div>`;
+}
+
 function runRebalancing() {
   const budget       = +document.getElementById('reb-budget')?.value || 0;
   const method       = document.getElementById('reb-method')?.value || 'gap';
@@ -1657,20 +1728,7 @@ function runRebalancing() {
   // السهم حين تفشل التغطية. والفراغ **لا يمنع** (م.21: لا يُعاقَب المالك
   // على بيان ناقص عند المحرّك).
   // ══════════════════════════════════════════════════════════════════
-  const _sustainFailed = (tk) => {
-    const cfg = engineCfg[tk] || {};
-    const cov = cfg.divCoverage || ({ yes: 'covered', no: 'weak' })[cfg.divCovered];
-    const fun = cfg.fundamentals || ({ yes: 'healthy', no: 'soft' })[cfg.fundHealthy];
-    // ⚠️ كان: `cov === 'weak' || fun === 'loss'` — والفرعان مقلوبان:
-    //   • `'loss'` **لا وجود لها** في نطاق `fundamentals`
-    //     (healthy | soft | deteriorating) ⇒ الشرط كودٌ ميت.
-    //   • `'uncovered'` (🔴 غير مغطّى مزمن) لم تكن محجوبة إطلاقاً.
-    //   • `'weak'` (🟡 ضعف ربع واحد) كانت محجوبة، وم.53/1 تُجيز 🟢 **و**🟡
-    //     نصّاً: «اجتاز الفلتر 1 في المنطقة 🟢 أو 🟡».
-    // فالفلتر كان يمرّر الفاشل ويحجب المؤهَّل — ومع سقف السهمين في م.57
-    // يغيّر ذلك **هوية** السهمين المشترَيين لا ترتيبهما فقط.
-    return cov === 'uncovered' || fun === 'deteriorating';
-  };
+  const _sustainFailed = tgSustainFailed;
 
   const _pool = [...candidatesAll, ...plannedAll].filter(c => c.gap > 0.05);
   const zoneBlocked = _pool.filter(c => c.blockedByZone);

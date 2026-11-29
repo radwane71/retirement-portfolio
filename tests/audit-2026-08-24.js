@@ -451,7 +451,7 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
 
   // م.53/1 — الاستدامة تُفحَص قبل صرف الميزانية
   const tg = fs.readFileSync(ROOT + 'js/targets.js', 'utf8');
-  t('م.53/1 مطبَّقة في إعادة التوازن', /const _sustainFailed = \(tk\) =>/.test(tg)
+  t('م.53/1 مطبَّقة في إعادة التوازن', /const _sustainFailed = tgSustainFailed;/.test(tg)
     && /\.filter\(c => !_sustainFailed\(c\.ticker\)\)/.test(tg),
     'الشرط الأول من أربعة كان غائباً كلياً — الصفحتان تعطيان جوابين متعاكسين');
   t('والمستبعَد بها يُعلَن', /sustainBlocked\.length/.test(tg) && /فشل بوابة الاستدامة/.test(tg));

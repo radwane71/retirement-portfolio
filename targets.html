@@ -433,6 +433,22 @@
       </div>
     </div>
 
+    <section class="card mt-6" aria-labelledby="maintenance-title">
+      <div class="section-header mb-4">
+        <h2 class="section-title" id="maintenance-title">محرك الحفاظ على التوازن</h2>
+      </div>
+      <p class="small text-muted mb-4">نصيب كل سهم مملوك من الضخ يتناسب مع وزنه الحالي.
+        الحصص المؤجلة وبقايا التقريب تبقى نقداً. قيم الشراء قبل العمولة والضريبة.</p>
+      <div class="reb-inputs">
+        <div>
+          <label class="fld" for="maintenance-budget">مبلغ الضخ الشهري (ر.س)</label>
+          <input class="ctl" type="number" id="maintenance-budget" min="0" step="0.01"
+            placeholder="مثال: 10000" oninput="runBalanceMaintenance()">
+        </div>
+      </div>
+      <div id="maintenance-result">أدخل مبلغ الضخ الشهري لعرض التقسيمة.</div>
+    </section>
+
     <footer class="site-footer">
       ثروة — مفكرة حسابية شخصية لتدوين البيانات الاستثمارية<br>
       أداة تقنية مستقلة للحساب الشخصي، لا تقدم خدمات مالية ولا توصيات استثمارية
@@ -451,6 +467,6 @@
   <script src="js/declutter.js?v=20260827a"></script>
   <script src="js/navtoggle.js?v=20260826b"></script>
   <script src="js/tickerdb.js?v=20260826b"></script>
-  <script src="js/targets.js?v=20261129d"></script>
+  <script src="js/targets.js?v=20261129e"></script>
 </body>
 </html>
