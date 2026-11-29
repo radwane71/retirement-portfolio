@@ -1545,11 +1545,12 @@ async function exportMonthlyReviewMD() {
     const fetchTable = (table, order) =>
       fetchAllRows(table, q => {
         let x = q.eq(ownerColOf(table), user.id);
+        if (['transactions', 'dividends', 'cashflow_entries'].includes(table)) x = x.eq('is_archived', false);
         return order ? x.order(order, { ascending: true }) : x;
       });
 
     setStatus('md-export-status', 'info', 'جارٍ تحميل البيانات…');
-    const [holdings, transactions, dividends, cashflows, snapshots,
+    const [holdings, transactions, dividendRecords, cashflows, snapshots,
            assets, liabilities, realEstate, stockTargets, sectorTargets,
            watchlist, tasks, userStocks, reviewLog, portfolioCashRows,
            reviewAttachments] = await Promise.all([
@@ -1570,6 +1571,8 @@ async function exportMonthlyReviewMD() {
       fetchTable('portfolio_cash'),
       fetchTable('review_log_attachments', 'created_at'),
     ]);
+    const dividendAsOf = new Date();
+    const dividends = dividendRecords.filter(d => dividendFlowDate(d, dividendAsOf));
 
     // النقد غير المستثمر (صف واحد عادةً)
     const portfolioCash = portfolioCashRows.reduce((s, c) => s + (+c.amount || 0), 0);
@@ -1915,7 +1918,7 @@ async function exportMonthlyReviewMD() {
     book('B');
     await tick('التوزيعات');
     h2('3. الأرباح الموزعة (Dividends)');
-    p(`إجمالي عدد سجلات الأرباح: **${dividends.length}**`);
+    p(`سجلات التوزيعات: **${dividendRecords.length}** · المستلمة: **${dividends.length}**`);
 
     if (dividends.length) {
       const totalDiv = dividends.reduce((s, d) => s + +d.amount, 0);
@@ -1941,13 +1944,15 @@ async function exportMonthlyReviewMD() {
         .map(([tk, v]) => [tk, v.name || '—', SAR(v.total), PCT(totalDiv > 0 ? v.total / totalDiv * 100 : 0)]);
       p(mdTable(['الرمز','الاسم','إجمالي الأرباح','% من الإجمالي'], tkDivRows));
 
-      // سجل كامل
-      h3('سجل الأرباح كاملاً (الأحدث أولاً)');
-      const divRows = [...dividends].reverse().map(d => [
+    }
+    if (dividendRecords.length) {
+      h3('سجل التوزيعات (الأحدث أولاً)');
+      const divRows = [...dividendRecords].reverse().map(d => [
         d.date, d.ticker, d.name || '—',
-        MONTHS[(d.month || 1) - 1], d.year, SAR(d.amount)
+        MONTHS[(d.month || 1) - 1], d.year, SAR(d.amount),
+        dividendFlowDate(d, dividendAsOf) ? 'مستلم' : 'لم يُحتسب ضمن المستلم'
       ]);
-      p(mdTable(['التاريخ','الرمز','الاسم','الشهر','السنة','المبلغ'], divRows));
+      p(mdTable(['التاريخ','الرمز','الاسم','الشهر','السنة','المبلغ','الحالة'], divRows));
 
       // AUDIT-FIX 2026-08-22 (تدقيق خارجي #7): حقلا الشهر/السنة يُدخلان يدوياً
       // وقد يخالفان تاريخ الصرف، فيقع التوزيع في شهر غير شهره في §13 وفي أي رسم
@@ -1956,7 +1961,7 @@ async function exportMonthlyReviewMD() {
       // إعلانه بتاريخ صرفه القادم قرار المالك وممارسة قائمة، والتقارير تستبعده
       // من المستلَم ومن XIRR أصلاً (utils.js/dividendFlowDate).
       {
-        const _mm = dividends.filter(d => {
+        const _mm = dividendRecords.filter(d => {
           if (!d.date || !d.year || !d.month) return false;
           const dt = parseDateLocal(String(d.date));
           return dt && (dt.getFullYear() !== +d.year || (dt.getMonth() + 1) !== +d.month);

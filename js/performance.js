@@ -301,9 +301,9 @@ function buildPositionData() {
   const divsByTicker = {};
   // AUDIT-FIX (2026-08-21): المُعلَن بتاريخ صرف قادم يُستبعَد من XIRR — لم يُستلَم
   // بعد، وإدخاله كتدفق موجب يضخّم العائد. نفس قاعدة محرّك القرار واللوحة.
-  const _todayISO = todayISO();
+  const dividendAsOf = new Date();
   _divs.forEach(d => {
-    if (d.date && d.date > _todayISO) return;
+    if (!dividendFlowDate(d, dividendAsOf)) return;
     if (!divsByTicker[d.ticker]) divsByTicker[d.ticker] = [];
     divsByTicker[d.ticker].push(d);
   });
