@@ -3431,7 +3431,8 @@ function renderPriceZonesCard() {
       tags.push(tagHtml('🟢', `في منطقة تجميع — السعر ${formatNum(price)} ≤ ${formatNum(zone.entry_price)}`, 'good'));
       const currentW = totalValue > 0 ? (+h.shares * price) / totalValue * 100 : 0;
       const targetW  = stockTargets[h.ticker] || 0;
-      if (targetW > 0 && currentW >= targetW * 0.95)
+      const completionTolerancePp = 0.70;
+      if (targetW > 0 && currentW >= targetW - completionTolerancePp)
         tags.push(tagHtml('⚠️', 'الهدف مكتمل', 'warn'));
     }
     if (trimFrom != null && price >= trimFrom) {
