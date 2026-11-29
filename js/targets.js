@@ -22,6 +22,21 @@ let valuationLatest = {};
 // م.53/4 — قائمة الخروج المؤجل، من المفتاح نفسه الذي يكتبه محرّك القرار.
 // محرّكان يقرآن سجلاً واحداً: لو نسخ كلٌّ منهما قائمته لاختلفا في اليوم نفسه.
 let tgDeferredExits = {};
+// null = كل المؤهلين مختارون افتراضياً. بعد أول تعديل يدوي تصبح Set مستقلة.
+let rebSelectedTickers = null;
+let rebEligibleTickers = [];
+
+function setRebTickerSelection(ticker, checked) {
+  if (rebSelectedTickers === null) rebSelectedTickers = new Set(rebEligibleTickers);
+  if (checked) rebSelectedTickers.add(String(ticker));
+  else rebSelectedTickers.delete(String(ticker));
+  runRebalancing();
+}
+
+function setAllRebTickerSelections(checked) {
+  rebSelectedTickers = checked ? new Set(rebEligibleTickers) : new Set();
+  runRebalancing();
+}
 
 // ── شروحات الكروت (showCardInfo المشتركة في utils.js) ──
 window.CARD_INFO = {
@@ -1301,6 +1316,42 @@ function exportTargetsCSV() {
 // فوق سهم فجوته أكبر فعلياً.
 const PLANNED_PRIORITY_BOOST = 1.15;
 
+// يبني دفعة قابلة للتنفيذ فعلياً بلا سقف ثابت لعدد الأسماء. لكل سهم نحجز
+// أولاً أقل تكلفة شراء لا تقل عن 2,000 ر.س بعد مراعاة عدد الأسهم الصحيحة؛
+// ثم نضيف الأسماء حسب ترتيب الأولوية ما دامت الميزانية تكفي. لذلك يتحدد
+// العدد بالميزانية والسعر والسعة، لا بالرقم 2.
+function tgBuildExecutableBatch(cands, budget) {
+  const selected = [], deferred = [];
+  let remaining = Math.max(0, +budget || 0);
+  for (const c of cands) {
+    const price = +c.current_price || 0;
+    if (!(price > 0)) {
+      deferred.push({ ...c, minAlloc: null,
+        why: 'لا يوجد سعر مرجعي صالح لتحويل المبلغ إلى عدد أسهم' });
+      continue;
+    }
+    const minAlloc = price > 0
+      ? Math.ceil(MIN_BUY_SAR / price) * price
+      : MIN_BUY_SAR;
+    const maxAlloc = Math.max(0, +c.maxAlloc || 0);
+    if (maxAlloc + 1e-9 < minAlloc) {
+      deferred.push({ ...c, minAlloc,
+        why: `سعته حتى الهدف ${Math.round(maxAlloc).toLocaleString('en-US')} ر.س، `
+           + `أقل من الحد الأدنى الفعلي ${Math.round(minAlloc).toLocaleString('en-US')} ر.س` });
+      continue;
+    }
+    if (remaining + 1e-9 < minAlloc) {
+      deferred.push({ ...c, minAlloc,
+        why: `المتبقي من الدفعة ${Math.round(remaining).toLocaleString('en-US')} ر.س، `
+           + `أقل من الحد الأدنى الفعلي ${Math.round(minAlloc).toLocaleString('en-US')} ر.س` });
+      continue;
+    }
+    selected.push({ ...c, minAlloc });
+    remaining -= minAlloc;
+  }
+  return { selected, deferred, reserved: (+budget || 0) - remaining, remaining };
+}
+
 // ══════════════════════════════════════════════════════════════════════
 // م.54 — نقاط الأولوية: العجز × مُعامِل الفئة × مُعامِل منطقة السعر
 // ----------------------------------------------------------------------
@@ -1642,6 +1693,46 @@ function runRebalancing() {
     // م.54 — الترتيب بالنقاط. عند التساوي تفصل درجة أسعارك (effScore).
     .sort((a, b) => (b.priority - a.priority) || (b.effScore - a.effScore));
 
+  // قائمة العرض تبقى كاملة دائماً. الاختيار اليدوي يحدد فقط من يدخل حساب
+  // توزيع الميزانية، ولا يحذف بقية المؤهلين من الشاشة.
+  rebEligibleTickers = candidates.map(c => String(c.ticker));
+  const allocationCandidates = candidates.filter(c =>
+    rebSelectedTickers === null || rebSelectedTickers.has(String(c.ticker)));
+  const candidatePickerHtml = candidates.length ? `
+    <div class="reb-picker">
+      <div class="reb-picker-head">
+        <div>
+          <strong>كل الأسهم المؤهلة — مرتبة حسب الأولوية (${candidates.length})</strong>
+          <div class="small text-muted">اختر الأسهم التي تريد توزيع المبلغ عليها. عدم كفاية الميزانية لا يخفي السهم من هذه القائمة.</div>
+        </div>
+        <div class="reb-picker-actions">
+          <button type="button" class="btn btn-sm" onclick="setAllRebTickerSelections(true)">اختيار الكل</button>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="setAllRebTickerSelections(false)">إلغاء الكل</button>
+        </div>
+      </div>
+      <div class="table-wrapper">
+        <table class="reb-picker-table">
+          <thead><tr><th>#</th><th>اختيار</th><th>السهم</th><th>فجوة الهدف</th><th>الأولوية</th><th>الحد الأدنى الفعلي</th><th>التقييم</th></tr></thead>
+          <tbody>${candidates.map((c, i) => {
+            const checked = rebSelectedTickers === null || rebSelectedTickers.has(String(c.ticker));
+            const px = +c.current_price || 0;
+            const minActual = px > 0 ? formatSAR(Math.ceil(MIN_BUY_SAR / px) * px) : 'غير متاح';
+            return `<tr${checked ? '' : ' class="reb-picker-off"'}>
+              <td>${i + 1}</td>
+              <td><input type="checkbox" value="${esc(c.ticker)}" ${checked ? 'checked' : ''}
+                    aria-label="اختيار ${esc(c.name || c.ticker)}"
+                    onchange="setRebTickerSelection(this.value,this.checked)"></td>
+              <td><strong>${esc(c.ticker)}</strong> ${esc(c.name || '')}</td>
+              <td>${c.gap.toFixed(2)}%</td>
+              <td>${formatNum(c.priority, 2)}</td>
+              <td>${minActual}</td>
+              <td>${esc(c.val?.label || '—')}</td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table>
+      </div>
+    </div>` : '';
+
   // م.31 — تجاوزان مختلفان حكماً: ساري يُنفَّذ ويُعلَن، ومنقضٍ قُصَّ ويُعلَن سببه.
   const overCapList  = candidatesAll.filter(c => c.overCap);
   const expiredList  = candidatesAll.filter(c => c.overExpired);
@@ -1722,6 +1813,7 @@ function runRebalancing() {
         <ul class="sum-ul">${list}</ul>
         <div class="small text-muted mt-2">💡 أوقف «مراعاة موقع السعر من التقييم» لتجاهل التقييم والتوزيع بالفجوة فقط، أو انتظر نزول الأسعار لمناطق التجميع.</div>`, 'warn')}
       ${capNote}
+      ${candidatePickerHtml}
       ${scopeNote}
     </div>`;
     return;
@@ -1761,6 +1853,23 @@ function runRebalancing() {
     return list.map((c, i) => ({ ...c, allocated: alloc[i] }));
   }
 
+  // يضمن الحد الأدنى لكل اسم مختار أولاً، ثم يوزّع الباقي بحسب الطريقة
+  // المختارة مع احترام سعة كل سهم حتى هدفه الفعّال.
+  function allocateWithMinimums(list, amount, weightOf) {
+    const reserved = list.reduce((s, c) => s + c.minAlloc, 0);
+    const extraBudget = Math.max(0, amount - reserved);
+    const extraInput = list.map(c => ({
+      ...c,
+      maxAlloc: Math.max(0, c.maxAlloc - c.minAlloc),
+    }));
+    const extras = cascadeAllocate(extraInput, extraBudget, weightOf);
+    return extras.map((c, i) => ({
+      ...c,
+      maxAlloc: list[i].maxAlloc,
+      allocated: list[i].minAlloc + c.allocated,
+    }));
+  }
+
   // ══════════════════════════════════════════════════════════════════
   // م.57 — تكاليف التنفيذ: حدّ أدنى 2,000 ر.س بلا حدّ لعدد الأسماء
   // ------------------------------------------------------------------
@@ -1789,27 +1898,33 @@ function runRebalancing() {
   // maxAlloc = (الهدف الفعّال% / 100) × المقام − قيمة السهم الحالية
   function allocateOn(basisTotal) {
     _batchCut.length = 0;                    // تُعاد الحسبة في كل تمريرة
-    const cands = applyExecutionLimits(candidates).map(c => ({
+    const cands = applyExecutionLimits(allocationCandidates).map(c => ({
       ...c,
       maxAlloc: Math.max(0, (c.targetPct / 100) * basisTotal - (+c.shares * +c.current_price)),
     }));
     if (method === 'gap') {
-      // بالتناسب مع نقاط م.54 + تمرير الفائض، ثم إسقاط ما دون الحدّ الأدنى
-      return dropBelowMin(cascadeAllocate(cands, budget, c => c.priority));
+      const batch = tgBuildExecutableBatch(cands, budget);
+      batch.deferred.forEach(c => _batchCut.push({ ticker: c.ticker, name: c.name, why: c.why }));
+      return dropBelowMin(allocateWithMinimums(batch.selected, budget, c => c.priority));
     }
     if (method === 'equal') {
       // توزيع متساوٍ بين المؤهّلين — عند مراعاة التقييم نستبعد القريب من المتضخم (درجة ≤ 0.15)
       const eligible = valAware ? cands.filter(c => c.effScore > 0.15) : cands;
       const pool = eligible.length ? eligible : cands;
-      return dropBelowMin(cascadeAllocate(pool, budget, () => 1));
+      const batch = tgBuildExecutableBatch(pool, budget);
+      batch.deferred.forEach(c => _batchCut.push({ ticker: c.ticker, name: c.name, why: c.why }));
+      return dropBelowMin(allocateWithMinimums(batch.selected, budget, () => 1));
     }
-    // الأولى بالأولوية (فجوة × تقييم) — تمرير الفائض للتالي بالترتيب
-    const out = [];
-    let remaining = budget;
-    for (const c of cands) {
+    // الأولى بالأولوية: احجز الحد الأدنى لكل اسم قابل للتنفيذ، ثم أعطِ
+    // الفائض للأعلى نقاطاً بالتتابع. هكذا لا يحتكر أول سهمين كامل الدفعة.
+    const batch = tgBuildExecutableBatch(cands, budget);
+    batch.deferred.forEach(c => _batchCut.push({ ticker: c.ticker, name: c.name, why: c.why }));
+    const out = batch.selected.map(c => ({ ...c, allocated: c.minAlloc }));
+    let remaining = batch.remaining;
+    for (const c of out) {
       if (remaining <= 0) break;
-      const amt = Math.min(remaining, c.maxAlloc);
-      if (amt > 0) { out.push({ ...c, allocated: amt }); remaining -= amt; }
+      const extra = Math.min(remaining, c.maxAlloc - c.allocated);
+      if (extra > 0) { c.allocated += extra; remaining -= extra; }
     }
     return dropBelowMin(out);
   }
@@ -1887,14 +2002,18 @@ function runRebalancing() {
 
   // ── رسم الجدول ──────────────────────────────────────────────
   if (!rows.length) {
+    const noSelection = allocationCandidates.length === 0;
     resultEl.innerHTML = `<div class="stack">
-      ${noteHtml('⚠️', `المبلغ غير كافٍ لشراء ولو سهم واحد من الأسهم المرشحة.
+      ${noteHtml(noSelection ? '☝️' : '⚠️', noSelection
+        ? `لم تختر أي سهم للتوزيع. القائمة الكاملة باقية أدناه؛ اختر سهماً أو أكثر ليحسب المحرك الخطة.`
+        : `المبلغ غير كافٍ لشراء ولو سهم واحد من الأسهم المختارة.
         <div class="small text-muted">أدنى سعر بين المرشحين: ${(() => {
           // تجاهل من لا سعر مرجعي له (سهم مخطّط بلا entry/تجميع/عادلة) وإلا ظهر «0»
-          const px = candidates.map(c => +c.current_price).filter(v => v > 0);
+          const px = allocationCandidates.map(c => +c.current_price).filter(v => v > 0);
           return px.length ? formatSAR(Math.min(...px)) : 'غير متاح';
         })()}</div>`, 'warn')}
       ${capNote}
+      ${candidatePickerHtml}
       ${scopeNote}
     </div>`;
     return;
@@ -1922,8 +2041,8 @@ function runRebalancing() {
         ${meterHtml({
           label: 'المستخدَم من الميزانية', valueTxt: `${spentPct.toFixed(1)}%`,
           pct: spentPct, state: leftoverState,
-          foot: `المتبقي نقداً ${formatSAR(leftover)} — بعد تمرير الفائض على من بقيت لهم سعة، ما لم يُنفق`
-              + ` إمّا لا يكفي لسهم كامل (تقريب للأسفل) أو نفدت سعة كل المرشحين عند أهدافهم الفعّالة`,
+          foot: `المتبقي نقداً ${formatSAR(leftover)} — يُرحّل للدفعة القادمة إذا لم يبلغ الحد الأدنى الفعلي لسهم آخر،`
+              + ` أو إذا نفدت سعة كل المرشحين عند أهدافهم الفعّالة`,
         })}
       </div>
       <div class="reb-hero-kv">
@@ -1942,10 +2061,12 @@ function runRebalancing() {
 
     ${capNote}
     ${expiredNote}
+    ${candidatePickerHtml}
     ${_batchCut.length ? noteHtml('📦',
       `<strong>مؤجَّل للدفعة القادمة (م.57):</strong> الحدّ الأدنى لأي شراء
        <b>${formatSAR(MIN_BUY_SAR)}</b> ر.س. لا يوجد حدّ ثابت لعدد الأسماء؛ هذه الأسهم
-       تعذّر تنفيذها فقط بسبب الحد الأدنى الفعلي للعملية، وهي <b>لم تُحذف من خطتك</b>:
+       تعذّر تنفيذها لأن المتبقي لا يبلغ حدها الأدنى الفعلي، أو لأن سعتها حتى الهدف أقل منه.
+       وهي <b>لم تُحذف من خطتك</b>، بل تُراجع مع الدفعة القادمة:
        <ul class="sum-ul">${_batchCut.map(x =>
          `<li><strong>${esc(x.ticker)}</strong> ${esc(x.name || '')} — ${esc(x.why)}</li>`).join('')}</ul>`, 'warn') : ''}
 

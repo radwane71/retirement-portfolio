@@ -112,6 +112,12 @@
     .reb-info-body { white-space: pre-wrap; font-size: .85rem; color: var(--text-2);
                      line-height: 1.75; margin-bottom: var(--sp-4); }
     .reb-info-foot { display: flex; justify-content: flex-end; }
+    .reb-picker { border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+    .reb-picker-head { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-3);
+                       padding:var(--sp-4); background:var(--bg-3); }
+    .reb-picker-actions { display:flex; flex-wrap:wrap; gap:var(--sp-2); }
+    .reb-picker-table input[type="checkbox"] { width:16px; height:16px; accent-color:var(--accent); cursor:pointer; }
+    .reb-picker-off { opacity:.55; }
 
     /* ── مفتاح الألوان ── */
     .legend { display: flex; gap: var(--sp-4); flex-wrap: wrap; font-size: .78rem;
@@ -128,6 +134,7 @@
     @media (max-width: 640px) {
       .sum-grid, .reb-hero { flex-direction: column; gap: var(--sp-4); }
       .sum-tags { max-width: none; }
+      .reb-picker-head { align-items:flex-start; flex-direction:column; }
     }
   </style>
   <style>
@@ -378,8 +385,8 @@
         <button class="info-btn" onclick="showRebInfo()">ⓘ</button>
       </div>
       <p class="small text-muted mb-4">
-        أدخل المبلغ المتاح للاستثمار — يحسب لك أي الأسهم تشتري وكم سهم لتقريب محفظتك من الأوزان المستهدفة.
-        <strong>يعمل على الأسهم المملوكة فقط</strong> (الأسهم المخطّطة بلا سعر ولا وزن مستبعدة).
+        أدخل المبلغ المتاح للاستثمار — يعرض كل الأسهم المؤهلة مرتبة حسب الأولوية، ثم اختر بنفسك الأسهم
+        التي تريد توزيع المبلغ عليها. حد 2,000 ريال يخص تنفيذ كل عملية شراء ولا يحدّ عدد الأسهم المعروضة.
       </p>
 
       <!-- المدخلات -->
@@ -394,7 +401,7 @@
           <select class="ctl" id="reb-method" onchange="runRebalancing()">
             <option value="gap">بالتناسب مع الفجوة</option>
             <option value="equal">توزيع متساوٍ بين الناقص</option>
-            <option value="top1">الأولى بالأولوية فقط</option>
+            <option value="top1">الأعلى أولوية أولاً</option>
           </select>
         </div>
         <div class="chk">
@@ -438,12 +445,12 @@
   <script src="js/supabase.js?v=20260826b"></script>
   <script src="js/auth.js?v=20260826b"></script>
   <script src="js/utils.js?v=20260827a"></script>
-  <script src="js/constitution.js?v=20260826b"></script>
+  <script src="js/constitution.js?v=20261129a"></script>
   <script src="js/constitution-data.js?v=20260826b"></script>
   <script src="js/tadawul-data.js?v=20260826b"></script>
   <script src="js/declutter.js?v=20260827a"></script>
   <script src="js/navtoggle.js?v=20260826b"></script>
   <script src="js/tickerdb.js?v=20260826b"></script>
-  <script src="js/targets.js?v=20260827a"></script>
+  <script src="js/targets.js?v=20261129a"></script>
 </body>
 </html>

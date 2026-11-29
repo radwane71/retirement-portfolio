@@ -19,6 +19,44 @@ function grab(name) {
   }
 }
 
+// ═══ دفعة قابلة للتنفيذ: العدد تحكمه الميزانية لا سقف ثابت ═══
+{
+  const ctx = { console, Math, Object, Array, Number, String, isFinite, JSON,
+    MIN_BUY_SAR: C.MIN_BUY_SAR, CASCADE_MAX_ROUNDS: 60, CASCADE_MIN_STEP: 0.005 };
+  vm.createContext(ctx);
+  vm.runInContext(grab('tgBuildExecutableBatch'), ctx);
+  const cands = ['A', 'B', 'C', 'D', 'E'].map((ticker, i) => ({
+    ticker, name: ticker, current_price: 100, maxAlloc: 10000,
+    priority: 10 - i, effScore: 1,
+  }));
+  const b8500 = ctx.tgBuildExecutableBatch(cands, 8500);
+  t('8,500 ر.س تختار أربعة أسماء لا اسمين', b8500.selected.map(x => x.ticker).join(''), 'ABCD');
+  t('ويبقى 500 ر.س للتوزيع الإضافي', b8500.remaining, 500);
+  t('والخامس مؤجّل بسبب الحد الأدنى', /500.*2,000/.test(b8500.deferred[0].why), true);
+
+  vm.runInContext(grab('cascadeAllocate') + '\n' + grab('allocateWithMinimums'), ctx);
+  const allocated = ctx.allocateWithMinimums(b8500.selected, 8500, c => c.priority);
+  t('الأسماء الأربعة كلها تستوفي 2,000 فعلياً', allocated.every(x => x.allocated >= 2000), true);
+  t('والـ500 الزائدة تُعاد توزيعها ولا تضيع',
+    Math.round(allocated.reduce((s, x) => s + x.allocated, 0)), 8500);
+
+  const b12500 = ctx.tgBuildExecutableBatch(cands, 12500);
+  t('12,500 ر.س تمرّر خمسة أسماء مؤهلة', b12500.selected.length, 5);
+  t('وتترك 2,500 ر.س للتوزيع الإضافي', b12500.remaining, 2500);
+
+  const priced = ctx.tgBuildExecutableBatch([
+    { ticker: 'X', current_price: 900, maxAlloc: 5000 },
+  ], 2500);
+  t('الحد الأدنى يراعي الأسهم الصحيحة: 3 × 900', priced.deferred[0].minAlloc, 2700);
+  t('فلا ينفذ شراءً فعلياً دون 2,000', priced.selected.length, 0);
+
+  const unpriced = ctx.tgBuildExecutableBatch([
+    { ticker: 'Z', current_price: 0, maxAlloc: 5000 },
+  ], 5000);
+  t('السهم بلا سعر يبقى ظاهراً لكنه لا يدخل خطة شراء وهمية', unpriced.selected.length, 0);
+  t('ويُعلَن سبب تعذّر التنفيذ', /لا يوجد سعر مرجعي/.test(unpriced.deferred[0].why), true);
+}
+
 // ═══ م.54 — معادلة النقاط ═══
 function priorityCtx({ cats = {}, vals = {} } = {}) {
   const ctx = { console, Math, Object, Array, Number, String, isFinite, parseFloat, JSON,
@@ -121,6 +159,10 @@ function priorityCtx({ cats = {}, vals = {} } = {}) {
   t('والترتيب بنقاط م.54', has(/\(b\.priority - a\.priority\) \|\| \(b\.effScore - a\.effScore\)/), true);
   t('وم.53\\/4 تستبعد قائمة الخروج المؤجل', has(/!tgDeferredExits\[c\.ticker\]/), true);
   t('والقائمة تُقرأ من مفتاح محرّك القرار', has(/loadUserSetting\('deferred_exits_v1'\)/), true);
+  t('قائمة المؤهلين الكاملة منفصلة عن قائمة التوزيع المختارة',
+    has(/const allocationCandidates = candidates\.filter/) && has(/كل الأسهم المؤهلة/), true);
+  t('اختيار المستخدم هو الذي يدخل حساب الميزانية',
+    has(/applyExecutionLimits\(allocationCandidates\)/), true);
   t('واللافتة في المخرَج الرئيسي لا الخروج المبكر',
     SRC.indexOf('const _batchCut = []') < SRC.indexOf('${_batchCut.length ?'), true);
   t('ولافتة م.31 كذلك',
