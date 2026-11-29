@@ -126,7 +126,7 @@ function deleteOrder(list = TABLES) {
 // دورة المراجعة النصف سنوية (الدستور §5) — نفس ثابت review-log.js:75 حرفياً.
 // AUDIT-FIX 2026-08-21 (#36): كان التقرير يستعمل 183 والدفتر 180، فيتناقض حكماهما
 // على نفس السهم في نفس اليوم. أي تعديل هنا يُطبَّق على review-log.js أيضاً.
-const REVIEW_CYCLE_DAYS = 180;
+const REVIEW_CYCLE_DAYS = CYCLE_DAYS;
 
 const BATCH_SIZES = {
   transactions:            50,
@@ -3688,9 +3688,12 @@ async function exportMonthlyReviewMD() {
     const _totalSells  = transactions.filter(t => t.type === 'sell').reduce((s, t) => s + +t.total, 0);
     const _totalDiv    = dividends.reduce((s, d) => s + +d.amount, 0);
     const _totalComm   = transactions.reduce((s, t) => s + (+t.commission || 0) + (+t.vat || 0), 0);
-    const _sukukActive = (sukukData.opportunities || [])
-      .filter(o => o.status === 'مشترك').reduce((s, o) => s + (+o.amount || 0), 0);
-    const _reVal       = activeRE.reduce((s, r) => s + +r.current_value, 0);
+    const _nwCurrent = calculateNetWorthComponents({
+      holdings, portfolioCash, sukukData, realEstate: activeRE,
+      assets: activeAssets, liabilities: activeLiabilities,
+    });
+    const _sukukActive = _nwCurrent.sukuk;
+    const _reVal       = _nwCurrent.realEstate;
     // ══════════════════════════════════════════════════════════════
     // ازدواج حساب: صفحة صافي الثروة تقبل تصنيفَي `sukuk` و`bank` وتدعو
     // المالك لإدخالهما يدوياً، ثم كان هذا التقرير يجمعها **فوق**
@@ -3702,11 +3705,9 @@ async function exportMonthlyReviewMD() {
     // ملاحظة: `bank` **لا يُدمَج** مع `portfolioCash` — الأول حساب بنكي
     // والثاني نقد غير مستثمر عند الوسيط، وهما مبلغان مختلفان فعلاً.
     // ══════════════════════════════════════════════════════════════
-    const _assetSukuk  = activeAssets.filter(a => a.category === 'sukuk')
-                                     .reduce((s, a) => s + +a.value, 0);
-    const _dedupSukuk  = (_sukukActive > 0 && _assetSukuk > 0);
-    const _assetVal    = activeAssets.reduce((s, a) =>
-                           s + ((_dedupSukuk && a.category === 'sukuk') ? 0 : +a.value), 0);
+    const _assetSukuk  = _nwCurrent.excludedManualSukuk;
+    const _dedupSukuk  = _nwCurrent.dedupSukuk;
+    const _assetVal    = _nwCurrent.otherAssets;
     const _dedupNote   = _dedupSukuk
       ? `
 > ⚠️ أُسقطت صكوكٌ بقيمة ${SAR(_assetSukuk)} ر.س من «أصول أخرى» لأنها مسجَّلة `
@@ -5148,8 +5149,8 @@ async function exportMonthlyReviewMD() {
     const AT_A_GLANCE = [];
     {
       const g = t => AT_A_GLANCE.push(t + '\n');
-      const _liabNow    = activeLiabilities.reduce((s, l) => s + (+l.value || 0), 0);
-      const netWorthNow = _totalMkt + portfolioCash + _sukukActive + _reVal + _assetVal - _liabNow;
+      const _liabNow    = _nwCurrent.totalLiabilities;
+      const netWorthNow = _nwCurrent.netWorth;
       const realizedNow = (() => {
         const m = {};
         transactions.forEach(t => {

@@ -1073,6 +1073,15 @@ async function saveTask() {
   if (!user) { showToast('انتهت الجلسة — أعد تسجيل الدخول', 'error'); return; }
   const now = new Date().toISOString();
 
+  // لكل رمز خطة نشطة واحدة. تعددها كان يجعل كل صفحة تختار نطاقاً مختلفاً.
+  const existingActive = ticker && !_editingTaskId
+    ? _tasks.find(t => t.status === 'active' && String(t.ticker || '').trim().toUpperCase() === ticker)
+    : null;
+  if (existingActive) {
+    showToast(`⛔ لدى ${ticker} تقييم نشط بالفعل — عدّله أو أغلقه قبل إنشاء آخر`, 'error');
+    return;
+  }
+
   const payload = {
     user_id:         user.id,
     type:            _selectedType,
@@ -1106,7 +1115,11 @@ async function saveTask() {
     ({ error } = await supabaseClient.from('portfolio_tasks').insert([payload]));
   }
 
-  if (error) { showToast('خطأ: ' + error.message, 'error'); return; }
+  if (error) {
+    const duplicate = error.code === '23505' || /portfolio_tasks_one_active_per_ticker/i.test(error.message || '');
+    showToast(duplicate ? '⛔ يوجد تقييم نشط لهذا السهم — عدّله أو أغلقه أولاً' : 'خطأ: ' + error.message, 'error');
+    return;
+  }
   showToast(_editingTaskId ? 'تم التحديث ✓' : 'تمت الإضافة ✓', 'success');
   closeValModal();
   await reloadTasks();
@@ -1131,12 +1144,22 @@ async function reopenTask(id) {
   if (!await confirmAsync('هل تريد إعادة فتح هذا التقييم؟')) return;
   const { data: { user } } = await supabaseClient.auth.getUser();
   if (!user) { showToast('انتهت الجلسة — أعد تسجيل الدخول', 'error'); return; }
+  const reopening = _tasks.find(t => t.id === id);
+  const ticker = String(reopening?.ticker || '').trim().toUpperCase();
+  if (ticker && _tasks.some(t => t.id !== id && t.status === 'active' && String(t.ticker || '').trim().toUpperCase() === ticker)) {
+    showToast(`⛔ لدى ${ticker} تقييم نشط آخر — أغلقه قبل إعادة فتح هذا`, 'error');
+    return;
+  }
   const { error } = await supabaseClient.from('portfolio_tasks').update({
     status:     'active',
     closed_at:  null,
     updated_at: new Date().toISOString(),
   }).eq('id', id).eq('user_id', user.id);
-  if (error) { showToast('خطأ: ' + error.message, 'error'); return; }
+  if (error) {
+    const duplicate = error.code === '23505' || /portfolio_tasks_one_active_per_ticker/i.test(error.message || '');
+    showToast(duplicate ? '⛔ لدى السهم تقييم نشط آخر' : 'خطأ: ' + error.message, 'error');
+    return;
+  }
   showToast('↩ تم إعادة الفتح', 'success');
   await reloadTasks();
 }

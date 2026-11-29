@@ -256,7 +256,7 @@ function _tgParseRange(str) {
 // وهو **اقتراح** يملأ الخانة لا قيد — للمالك أن يكتب أي تاريخ.
 // ══════════════════════════════════════════════════════════════════════
 const TG_REVIEW_KEY = 'target_review_dates_v1';
-const TG_REVIEW_CYCLE_DAYS = 180;
+const TG_REVIEW_CYCLE_DAYS = CYCLE_DAYS;
 let tgReviewDates = { stocks: {}, sectors: {} };
 
 function _tgIsoLocal(d) {
@@ -357,9 +357,10 @@ async function loadAll() {
     supabaseClient.from('holdings').select('*'),
     supabaseClient.from('stock_targets').select('*'),
     supabaseClient.from('sector_targets').select('*'),
-    // الترتيب إجباري: منطق «أول مهمة نصادفها لكل رمز هي الأحدث» يفترض الأحدث أولاً،
-    // وبدون order يرجع Supabase ترتيباً غير مضمون
-    supabaseClient.from('portfolio_tasks').select('type,ticker,status,accumulate_at,trim_from,liquidate_above').eq('status','active').order('created_at', { ascending: false }),
+    supabaseClient.from('portfolio_tasks')
+      .select('id,type,ticker,status,accumulate_at,target_price,trim_from,trim_to,liquidate_above,updated_at,created_at')
+      .eq('status','active')
+      .order('updated_at', { ascending: false }).order('created_at', { ascending: false }),
     // أعلام «قيادي» — نفس مصدر محرّك القرار؛ تُستخدم لعرض السقف الصحيح (7% أو 12%)
     loadUserSetting('decision_engine_v1').catch(() => ({})),
   ]);
@@ -403,18 +404,22 @@ async function loadAll() {
     zeroTargets = new Set(Array.isArray(z) ? z : []);
   } catch (_) { zeroTargets = new Set(); }
 
-  // آخر مهمة فعّالة لكل رمز (أول مهمة نصادفها من الأحدث)
+  // المهمة الفعّالة المرجعية لكل رمز — نفس حسم اللوحة ومحرك القرار.
   taskMap      = {};
   taskZonesMap = {};
-  (taskRes.data || []).forEach(t => {
-    if (!t.ticker) return;
-    if (!taskMap[t.ticker]) taskMap[t.ticker] = t.type;
-    if (!taskZonesMap[t.ticker]) taskZonesMap[t.ticker] = {
+  const resolvedTasks = resolveActivePortfolioTasks(taskRes.data || []);
+  Object.values(resolvedTasks.byTicker).forEach(t => {
+    taskMap[t.ticker] = t.type;
+    taskZonesMap[t.ticker] = {
       accumulate_at:   t.accumulate_at   ?? null,
       trim_from:       t.trim_from       ?? null,
       liquidate_above: t.liquidate_above ?? null,
     };
   });
+  const duplicateTaskTickers = Object.keys(resolvedTasks.conflicts);
+  if (duplicateTaskTickers.length) {
+    showToast(`⚠️ وُجدت مهام نشطة مكررة لـ ${duplicateTaskTickers.join('، ')} — استُخدم الأحدث مؤقتاً`, 'warning');
+  }
 
   // تحديث stockZones من portfolio_tasks لضمان دقة محرك إعادة التوازن
   Object.entries(taskZonesMap).forEach(([ticker, tz]) => {
@@ -1225,14 +1230,6 @@ async function saveAllTargets() {
   if (!await saveUserSetting(ZERO_TARGETS_KEY, [...zeroTargets])) {
     showToast('⚠️ حُفظت الأهداف لكن تعذّر حفظ قائمة «هدف صفر = تصفية» — أعد المحاولة', 'error');
   }
-
-  // AUDIT-FIX: parallel updates instead of sequential loop — O(1 RTT) vs O(N RTT)
-  await Promise.all([...holdingTickers].map(ticker => {
-    const h = holdings.find(x => x.ticker === ticker);
-    if (!h) return Promise.resolve();
-    const tw = +(document.getElementById(stInputId(ticker))?.value || 0);
-    return supabaseClient.from('holdings').update({ target_weight: tw }).eq('id', h.id);
-  }));
 
   if (stockSum >= 99.9) showToast('تم حفظ أهداف الأسهم ✓', 'success');
   await loadAll();

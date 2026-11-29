@@ -320,24 +320,56 @@ async function saveUserSetting(key, value) {
   try {
     const { data: { user } } = await supabaseClient.auth.getUser();
     if (!user?.id) return false;
+    // نحفظ نسخة الجهاز فوراً حتى لا يضيع إدخال المالك عند ضعف الاتصال،
+    // ونوسمها معلّقة حتى ينجح Supabase. القراءة تبقى remote-first.
+    const cacheKey = userLsKey(key);
+    try {
+      localStorage.setItem(cacheKey, JSON.stringify(value));
+      localStorage.setItem(`${cacheKey}__sync_pending`, new Date().toISOString());
+    } catch (_) {}
     const { error } = await supabaseClient.from('user_settings').upsert(
       { user_id: user.id, key, value: JSON.stringify(value), updated_at: new Date().toISOString() },
       { onConflict: 'user_id,key' }
     );
-    return !error;
+    if (!error) {
+      try { localStorage.removeItem(`${cacheKey}__sync_pending`); } catch (_) {}
+      return true;
+    }
+    console.error('[saveUserSetting]', key, error);
+    return false;
   } catch { return false; }
 }
 
-async function loadUserSetting(key) {
+function _readUserSettingCache(key) {
+  try {
+    const raw = localStorage.getItem(userLsKey(key)) ?? localStorage.getItem(key);
+    return raw == null ? null : JSON.parse(raw);
+  } catch (_) { return null; }
+}
+
+async function loadUserSettingState(key) {
+  const cached = _readUserSettingCache(key);
   try {
     // H-2: always filter by user_id so RLS misconfiguration can never return another user's setting
     const { data: { user } } = await supabaseClient.auth.getUser();
-    if (!user?.id) return null;
-    const { data } = await supabaseClient.from('user_settings')
-      .select('value').eq('user_id', user.id).eq('key', key).maybeSingle();
-    if (!data?.value) return null;
-    return JSON.parse(data.value);
-  } catch { return null; }
+    if (!user?.id) return { value: cached, source: cached == null ? 'missing' : 'cache', stale: cached != null, error: new Error('no authenticated user') };
+    const { data, error } = await supabaseClient.from('user_settings')
+      .select('value,updated_at').eq('user_id', user.id).eq('key', key).maybeSingle();
+    if (error) return { value: cached, source: cached == null ? 'missing' : 'cache', stale: cached != null, error };
+    if (!data?.value) return { value: null, source: 'remote', stale: false, error: null };
+    const value = JSON.parse(data.value);
+    try {
+      localStorage.setItem(userLsKey(key), JSON.stringify(value));
+      localStorage.removeItem(`${userLsKey(key)}__sync_pending`);
+    } catch (_) {}
+    return { value, source: 'remote', stale: false, error: null, updatedAt: data.updated_at || null };
+  } catch (error) {
+    return { value: cached, source: cached == null ? 'missing' : 'cache', stale: cached != null, error };
+  }
+}
+
+async function loadUserSetting(key) {
+  return (await loadUserSettingState(key)).value;
 }
 
 // ── Error boundary موحّد لاستعلامات Supabase ─────────────────
@@ -351,6 +383,74 @@ async function supaQuery(queryFn, errorMsg = 'خطأ في تحميل البيا�
     console.error('[supaQuery]', errorMsg, e);
     return null;
   }
+}
+
+// ── المهمة النشطة للسهم: تعريف واحد لكل الصفحات ───────────────
+// تبعثر هذا الحسم سابقاً بين Targets وDashboard وDecision Engine:
+// صفحة ترتب بالإنشاء، وأخرى بالتحديث، وثالثة بلا ترتيب. النتيجة
+// كانت نطاقات مختلفة للرمز نفسه. هذه الدالة هي المرجع الوحيد:
+//   1) updated_at الأحدث، 2) created_at، 3) id كحاسم قطعي.
+// تعيد byTicker وconflicts حتى لا يختفي تكرار قائم بصمت.
+function resolveActivePortfolioTasks(rows) {
+  const clean = (Array.isArray(rows) ? rows : [])
+    .filter(t => t && t.status !== 'cancelled' && t.status !== 'done' && String(t.ticker || '').trim())
+    .map(t => ({ ...t, ticker: String(t.ticker).trim().toUpperCase() }));
+
+  const stamp = (t, key) => {
+    const ms = Date.parse(t?.[key] || '');
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  clean.sort((a, b) =>
+    stamp(b, 'updated_at') - stamp(a, 'updated_at') ||
+    stamp(b, 'created_at') - stamp(a, 'created_at') ||
+    String(b.id || '').localeCompare(String(a.id || ''))
+  );
+
+  const byTicker = {};
+  const counts = {};
+  clean.forEach(t => {
+    counts[t.ticker] = (counts[t.ticker] || 0) + 1;
+    if (!byTicker[t.ticker]) byTicker[t.ticker] = t;
+  });
+  const conflicts = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 1));
+  return { byTicker, conflicts, ordered: clean };
+}
+
+// Supabase-js لا يرفض Promise عند خطأ PostgREST؛ يعيد {data:null,error}.
+// لذلك Promise.all/Promise.allSettled وحدهما لا يحميان من تحويل مصدر متعذر إلى [].
+function requiredSupaErrors(namedResults) {
+  return (namedResults || [])
+    .filter(([, result]) => result?.error)
+    .map(([name, result]) => ({ name, error: result.error }));
+}
+
+// ── صافي الثروة: معادلة واحدة للوحة وصفحة صافي الثروة والتقارير ──
+function activeSukukTotal(sukukData) {
+  return (sukukData?.opportunities || [])
+    .filter(o => o.status === 'مشترك')
+    .reduce((sum, o) => sum + (+o.amount || 0), 0);
+}
+
+function calculateNetWorthComponents({ holdings = [], portfolioCash = 0, sukukData = {}, realEstate = [], assets = [], liabilities = [] } = {}) {
+  const activeAssets = assets.filter(a => a?.is_active !== false);
+  const activeLiabilities = liabilities.filter(l => l?.is_active !== false);
+  const stocks = holdings.reduce((s, h) => s + (+h.shares || 0) * (+h.current_price || 0), 0);
+  const brokerCash = +portfolioCash || 0;
+  const sukuk = activeSukukTotal(sukukData);
+  const realEstateValue = realEstate
+    .filter(r => r?.is_active !== false && r?.status !== 'sold')
+    .reduce((s, r) => s + (+r.current_value || 0), 0);
+  const manualSukuk = activeAssets.filter(a => a.category === 'sukuk').reduce((s, a) => s + (+a.value || 0), 0);
+  const dedupSukuk = sukuk > 0 && manualSukuk > 0;
+  const otherAssets = activeAssets.reduce((s, a) =>
+    s + (dedupSukuk && a.category === 'sukuk' ? 0 : (+a.value || 0)), 0);
+  const totalLiabilities = activeLiabilities.reduce((s, l) => s + (+l.value || 0), 0);
+  const totalAssets = stocks + brokerCash + sukuk + realEstateValue + otherAssets;
+  return {
+    stocks, brokerCash, sukuk, realEstate: realEstateValue, otherAssets,
+    totalAssets, totalLiabilities, netWorth: totalAssets - totalLiabilities,
+    dedupSukuk, excludedManualSukuk: dedupSukuk ? manualSukuk : 0,
+  };
 }
 
 // ── Shared localStorage key constants (TD-3) ──────────────────

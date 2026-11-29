@@ -133,7 +133,7 @@ let reviewByTicker = {};  // ticker → [{ review_date, notes }] من دفتر �
 let incomeGoalMonthly = 0; // هدف الدخل الشهري (§1) — لقياس مساهمة كل سهم
 const ENGINE_VAL_KEY = 'valuation_history_v1';
 const VAL_STALE_DAYS = 180; // آخر تقييم أقدم من 6 أشهر = قديم
-const REVIEW_CYCLE_DAYS = 180; // الدورة الروتينية (الدستور §5) — كل 6 أشهر
+const REVIEW_CYCLE_DAYS = CYCLE_DAYS; // المصدر الوحيد: constitution.js
 let engineCfg    = {}; // ticker → مدخلات المحرّك اليدوية (استدامة/قيادي/نوع/عادلة يدوية)
 let _results     = []; // مخرجات التقييم لكل سهم (للتصدير)
 
@@ -1008,7 +1008,7 @@ async function init() {
 }
 
 async function loadAll() {
-  const [rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT] = await Promise.all([
+  const [rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal] = await Promise.all([
     supabaseClient.from('holdings').select('ticker, name, sector, shares, avg_price, current_price, target_weight, price_updated_at, price_manual').order('ticker'),
     supabaseClient.from('stock_targets').select('ticker, target_pct, entry_price, exit_price'),
     loadUserSetting(ENGINE_STORE_KEY),
@@ -1024,6 +1024,7 @@ async function loadAll() {
     loadUserSetting(PRICE_WATCH_KEY),
     // أهداف القطاعات — تُستعمل في «خطة الوصول إلى أهدافك» (المستوى القطاعي)
     supabaseClient.from('sector_targets').select('sector, target_pct'),
+    loadUserSettingState(RET_GOAL_LS_KEY),
   ]);
   // فشل التحميل = مجموعة فارغة، وهو الجانب الآمن (لا أوامر تصفية مخترَعة)
   zeroTargets = new Set(Array.isArray(rZero) ? rZero : []);
@@ -1103,13 +1104,15 @@ async function loadAll() {
     });
   }
 
-  // هدف الدخل الشهري — من إعدادات المالك، وإلا هدف الدستور (م.7)
+  // هدف الدخل الشهري — remote-first من المصدر نفسه الذي تقرؤه Settings/Dashboard.
   incomeGoalMonthly = GOAL_MONTHLY_INCOME;
-  try {
-    const raw = localStorage.getItem(userLsKey(RET_GOAL_LS_KEY)) || localStorage.getItem(RET_GOAL_LS_KEY);
-    const g = raw ? JSON.parse(raw) : null;
-    if (g && +g.monthly > 0) incomeGoalMonthly = +g.monthly;
-  } catch (_) { /* القيمة الافتراضية من الدستور تبقى */ }
+  const goalSetting = rGoal?.value;
+  if (goalSetting && +goalSetting.monthly > 0) incomeGoalMonthly = +goalSetting.monthly;
+  if (rGoal?.error) {
+    showToast(rGoal.stale
+      ? '⚠️ تعذّرت مزامنة هدف التقاعد — استُخدمت نسخة هذا الجهاز مع إعلانها'
+      : '⚠️ هدف التقاعد غير متاح — استُخدم هدف الدستور', 'warning');
+  }
 
   valByTicker = {};
   valHistByTicker = {};
@@ -1244,17 +1247,14 @@ async function loadAll() {
     }
   });
 
-  // خطة الأسعار + نوع المهمة لكل رمز من المهام النشطة — أحدث مهمة هي المرجع
+  // خطة الأسعار + نوع المهمة — المرجع المشترك نفسه في كل الصفحات
   taskZones = {};
   taskTypes = {};
   taskConflicts = {};
-  (rTasks.data || []).forEach(t => {
-    const tk = (t.ticker || '').trim().toUpperCase();
-    if (!tk) return;
-    // AUDIT-FIX (2026-08): أكثر من مهمة نشطة لنفس الرمز كانت تُحسم صامتاً
-    // بالأحدث — الآن تُعَدّ ويُنبَّه عليها في نتائج السهم.
-    taskConflicts[tk] = (taskConflicts[tk] || 0) + 1;
-    if (taskZones[tk]) return; // مرتّبة بالأحدث → أول ظهور هو الأحدث
+  const resolvedTasks = resolveActivePortfolioTasks(rTasks.data || []);
+  taskConflicts = resolvedTasks.conflicts;
+  Object.values(resolvedTasks.byTicker).forEach(t => {
+    const tk = t.ticker;
     const num = v => (v != null && +v > 0 ? +v : null);
     taskZones[tk] = {
       // AUDIT-FIX (2026-08): مهام التجميع القديمة تخزّن السعر في target_price —

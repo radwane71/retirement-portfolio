@@ -376,7 +376,12 @@ async function init() {
   if (!user) return;
   setActiveNav('nav-dashboard');
   _loadPriceTimestamps();   // ← حمّل آخر تواريخ تحديث الأسعار
-  await loadAllData();
+  try {
+    await loadAllData();
+  } catch (e) {
+    console.error('[dashboard] load failed', e);
+    return; // لا نرسم بطاقات ولا نحفظ لقطة من بيانات ناقصة
+  }
   renderAllCards();
   initPlanGoalStrip();          // لا نُوقِف اللوحة على قراءة الخطة — ترسم نفسها متى وصلت
   applyReliabilityBadges();
@@ -431,24 +436,20 @@ async function _autoSnapshotPortfolio() {
     if (exErr) { console.warn('_autoSnapshotPortfolio check failed:', exErr); return; }
     if (existing?.length) return; // موجود — لا نكرر
 
-    // احسب القيمة الكلية الحالية
-    const stocksValue = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
-    if (stocksValue <= 0) return; // لا يوجد أسهم — لا نسجل
+    // نفس التعريف الموحّد في Net Worth وSettings؛ المصدر المتعذر يوقف اللقطة.
+    const ds = window._ds || {};
+    const nw = ds.currentNetWorth;
+    if (!ds.netWorthComplete || !nw || nw.totalAssets <= 0) return;
 
     const { data: { user } } = await supabaseClient.auth.getUser();
-    const s    = window._ds || {};
-    const reVal = s.reTotal || 0;
-
-    // صافي الثروة = أسهم + نقد + عقارات
-    const totalNW = stocksValue + portfolioCash + reVal;
 
     // R-2: use upsert on (user_id, date) to prevent duplicate rows from concurrent tabs
     await supabaseClient.from('net_worth_snapshots').upsert(
       {
         user_id:     user.id,
         date:        todayISO_,
-        total_value: totalNW,
-        notes:       `${monthKey} — أسهم: ${stocksValue.toFixed(0)} | نقد: ${portfolioCash.toFixed(0)} | عقارات: ${reVal.toFixed(0)}`,
+        total_value: nw.netWorth,
+        notes:       `${monthKey} — صافي موحّد | أسهم ${nw.stocks.toFixed(0)} | نقد ${nw.brokerCash.toFixed(0)} | صكوك ${nw.sukuk.toFixed(0)} | عقار ${nw.realEstate.toFixed(0)} | أخرى ${nw.otherAssets.toFixed(0)} | التزامات ${nw.totalLiabilities.toFixed(0)}`,
       },
       { onConflict: 'user_id,date', ignoreDuplicates: true }
     );
@@ -475,8 +476,14 @@ async function loadAllData() {
     supabaseClient.from('stock_targets').select('ticker, target_pct, entry_price, exit_price'),
     supabaseClient.from('sector_targets').select('sector, target_pct'),
     supabaseClient.from('portfolio_cash').select('amount, updated_at').limit(1).maybeSingle(),
-    supabaseClient.from('portfolio_tasks').select('type, ticker, status, accumulate_at, trim_from, liquidate_above').eq('status', 'active'),
-    supabaseClient.from('user_stocks').select('ticker, name')
+    supabaseClient.from('portfolio_tasks')
+      .select('id,type,ticker,status,accumulate_at,target_price,trim_from,trim_to,liquidate_above,updated_at,created_at')
+      .eq('status', 'active')
+      .order('updated_at', { ascending: false }).order('created_at', { ascending: false }),
+    supabaseClient.from('user_stocks').select('ticker, name'),
+    supabaseClient.from('nw_assets').select('category, value, is_active').eq('is_active', true),
+    supabaseClient.from('nw_liabilities').select('value, is_active').eq('is_active', true),
+    loadUserSettingState(SUKUK_PLANNER_KEY),
   ]);
 
   const failed = results.filter(r => r.status === 'rejected');
@@ -484,20 +491,36 @@ async function loadAllData() {
     showToast(`⚠️ تعذّر تحميل ${failed.length} مصدر بيانات — قد تكون بعض الأرقام غير مكتملة`, 'warning');
   }
 
-  const [rH, rTx, rDiv, rCf, rNw, rRe, rSt, rSecT, rCash, rTasks, rUserStocks] = results.map(r =>
+  const [rH, rTx, rDiv, rCf, rNw, rRe, rSt, rSecT, rCash, rTasks, rUserStocks, rNwAssets, rNwLiabs, rSukukState] = results.map(r =>
     r.status === 'fulfilled' ? r.value : { data: null, error: null }
   );
+
+  const queryErrors = requiredSupaErrors([
+    ['الحيازات', rH], ['العمليات', rTx], ['التوزيعات', rDiv],
+    ['التدفقات', rCf], ['صافي الثروة', rNw], ['العقارات', rRe],
+    ['أهداف الأسهم', rSt], ['أهداف القطاعات', rSecT], ['نقد المحفظة', rCash],
+    ['المهام', rTasks], ['قاعدة الأسهم', rUserStocks],
+    ['الأصول الأخرى', rNwAssets], ['الالتزامات', rNwLiabs],
+  ]);
+  if (failed.length || queryErrors.length) {
+    const names = queryErrors.map(x => x.name);
+    const msg = names.length ? names.join('، ') : `${failed.length} مصدر`;
+    showToast(`⛔ تعذّر تحميل: ${msg} — لم تُعرض أرقام ناقصة`, 'error');
+    throw new Error('dashboard required sources failed: ' + msg);
+  }
 
   holdings = rH.data || [];
 
   // المهام اليدوية الفعّالة لكل سهم (أحدث مهمة لكل رمز)
   stockTaskMap = {};
   trimZonesMap = {};
-  (rTasks?.data || []).forEach(t => {
-    if (!t.ticker) return;
-    if (!stockTaskMap[t.ticker]) stockTaskMap[t.ticker] = t.type;
-    if (!trimZonesMap[t.ticker] && t.trim_from != null) trimZonesMap[t.ticker] = +t.trim_from;
+  const resolvedTasks = resolveActivePortfolioTasks(rTasks?.data || []);
+  Object.values(resolvedTasks.byTicker).forEach(t => {
+    stockTaskMap[t.ticker] = t.type;
+    if (t.trim_from != null) trimZonesMap[t.ticker] = +t.trim_from;
   });
+  const duplicateTaskTickers = Object.keys(resolvedTasks.conflicts);
+  if (duplicateTaskTickers.length) showToast(`⚠️ مهام نشطة مكررة: ${duplicateTaskTickers.join('، ')} — استُخدم الأحدث`, 'warning');
   // تطبيق قيم portfolio_tasks فوق stockZones (المصدر الصحيح للمناطق)
   // يُنفَّذ بعد بناء stockZones من stock_targets أدناه — سيُعاد التطبيق هناك
   // الأسهم المخطط لها = user_stocks غير الموجودة في الحيازات الفعلية
@@ -527,6 +550,17 @@ async function loadAllData() {
     _loadCashFromLS(); // fallback للـ localStorage (أو قيمة صفر إن لم يوجد)
   }
 
+  const currentNetWorth = calculateNetWorthComponents({
+    holdings, portfolioCash, sukukData: rSukukState?.value || {},
+    realEstate: rRe.data || [], assets: rNwAssets.data || [], liabilities: rNwLiabs.data || [],
+  });
+  const netWorthComplete = !rSukukState?.error || !!rSukukState?.stale;
+  if (rSukukState?.error) {
+    showToast(netWorthComplete
+      ? '⚠️ صافي الثروة يستخدم نسخة الصكوك على هذا الجهاز'
+      : '⚠️ صافي الثروة غير مكتمل؛ مصدر الصكوك متعذر', 'warning');
+  }
+
   // بناء خريطة الأهداف — stock_targets للنسب، portfolio_tasks للمناطق السعرية
   stockTargets = {};
   stockZones   = {};
@@ -539,8 +573,7 @@ async function loadAllData() {
     stockZones[r.ticker]   = { entry_price: r.entry_price ?? null, exit_price: r.exit_price ?? null };
   });
   // portfolio_tasks هو المصدر الصحيح للمناطق السعرية — يُطغى على stock_targets
-  (rTasks?.data || []).forEach(t => {
-    if (!t.ticker) return;
+  Object.values(resolvedTasks.byTicker).forEach(t => {
     if (!stockZones[t.ticker]) stockZones[t.ticker] = { entry_price: null, exit_price: null };
     if (t.accumulate_at   != null) stockZones[t.ticker].entry_price = +t.accumulate_at;
     if (t.liquidate_above != null) stockZones[t.ticker].exit_price  = +t.liquidate_above;
@@ -1043,6 +1076,8 @@ async function loadAllData() {
     latestNW:        _nwPick ? +_nwPick.total_value : null,
     latestNWDate:    _nwPick ? _nwPick.date : null,
     latestNWIsAuto:  _nwIsAuto,   // لقطة تلقائية جزئية (أسهم+نقد+عقار) لا صافي ثروة كامل
+    currentNetWorth,
+    netWorthComplete,
     reTotal:         reRows.filter(p => p.status !== 'sold').reduce((s, p) => s + +p.current_value, 0),
     cashDeposited:   cfRows.filter(e => e.type === 'deposit'    && new Date(e.date).getFullYear() === yr).reduce((s,e) => s + +e.amount, 0),
     cashWithdrawn:   cfRows.filter(e => e.type === 'withdrawal' && new Date(e.date).getFullYear() === yr).reduce((s,e) => s + +e.amount, 0),
@@ -1055,11 +1090,21 @@ async function loadAllData() {
 }
 
 async function reloadHoldings() {
-  const [{ data: hData }, { data: stData }, { data: taskData }] = await Promise.all([
+  const [rH, rSt, rTasks] = await Promise.all([
     supabaseClient.from('holdings').select('*').order('ticker'),
     supabaseClient.from('stock_targets').select('ticker, target_pct, entry_price, exit_price'),
-    supabaseClient.from('portfolio_tasks').select('ticker, accumulate_at, trim_from, liquidate_above').eq('status', 'active'),
+    supabaseClient.from('portfolio_tasks')
+      .select('id,type,ticker,status,accumulate_at,target_price,trim_from,trim_to,liquidate_above,updated_at,created_at')
+      .eq('status', 'active')
+      .order('updated_at', { ascending: false }).order('created_at', { ascending: false }),
   ]);
+  const reloadErrors = requiredSupaErrors([['الحيازات', rH], ['الأهداف', rSt], ['المهام', rTasks]]);
+  if (reloadErrors.length) {
+    showToast(`⛔ تعذّر تحديث ${reloadErrors.map(x => x.name).join('، ')} — أُبقيت البيانات السابقة`, 'error');
+    return;
+  }
+  const hData = rH.data || [], stData = rSt.data || [];
+  const reloadResolvedTasks = resolveActivePortfolioTasks(rTasks.data || []);
   stockTargets = {};
   stockZones   = {};
   trimZonesMap = {};
@@ -1071,8 +1116,7 @@ async function reloadHoldings() {
     stockTargets[r.ticker] = +r.target_pct;
     stockZones[r.ticker]   = { entry_price: r.entry_price ?? null, exit_price: r.exit_price ?? null };
   });
-  (taskData || []).forEach(t => {
-    if (!t.ticker) return;
+  Object.values(reloadResolvedTasks.byTicker).forEach(t => {
     if (!stockZones[t.ticker]) stockZones[t.ticker] = { entry_price: null, exit_price: null };
     if (t.accumulate_at   != null) stockZones[t.ticker].entry_price = +t.accumulate_at;
     if (t.liquidate_above != null) stockZones[t.ticker].exit_price  = +t.liquidate_above;
@@ -4070,7 +4114,7 @@ function openModal(id = null) {
     g('h-shares').value    = h.shares;
     g('h-avg-price').value = h.avg_price;
     g('h-cur-price').value = h.current_price;
-    g('h-target-wt').value = h.target_weight || '';
+    g('h-target-wt').value = stockTargets[h.ticker] ?? '';
   } else {
     g('holding-form').reset();
   }
@@ -4093,7 +4137,6 @@ async function saveHolding(e) {
     shares:        +g('h-shares').value    || 0,
     avg_price:     +g('h-avg-price').value || 0,
     current_price: +g('h-cur-price').value || 0,
-    target_weight: +g('h-target-wt').value || 0,
   };
 
   // AUDIT-FIX 2026-08: الختم فقط عند تغيّر السعر فعلاً (كان يُختم مع أي تعديل اسم/قطاع
@@ -4115,13 +4158,10 @@ async function saveHolding(e) {
   else           ({ error } = await supabaseClient.from('holdings').insert([payload]));
   if (error) { showToast('خطأ: ' + error.message, 'error'); return; }
 
-  // AUDIT-FIX (2026-08-21): كان الهدف يُكتب في holdings.target_weight وحده — وهو
-  // حقل **لا تقرؤه أي صفحة قرار** (صفحة الأهداف ومحرّك القرار يقرآن
-  // stock_targets.target_pct حصراً)، ويُداس من stockTargets عند كل تحميل. فيرى
-  // المالك «تم التحديث ✓» ثم يعود الرقم كما كان، أو يبقى هدفاً وهمياً لا يشارك
-  // في أي قرار. الآن يُكتب في المصدر الحقيقي أيضاً.
+  // stock_targets.target_pct هو المصدر الوحيد. لا نكتب نسخة ثانية في
+  // holdings.target_weight؛ الحقل القديم يبقى لتوافق المخطط فقط ولا يقود قراراً.
   const _tw = +g('h-target-wt').value || 0;
-  const _prevTw = prev ? +prev.target_weight || 0 : null;
+  const _prevTw = stockTargets[payload.ticker] !== undefined ? +stockTargets[payload.ticker] || 0 : null;
   if (payload.ticker && (_prevTw === null || Math.abs(_tw - _prevTw) > 1e-9)) {
     try {
       const { data: { user } = {} } = await supabaseClient.auth.getUser();

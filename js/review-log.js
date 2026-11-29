@@ -72,7 +72,7 @@ let pendingFiles = [];   // ملفات الإضافة المعلّقة (قبل �
 let editPendingFiles = []; // ملفات التعديل المعلّقة
 let currentUser  = null;
 
-const REVIEW_DUE_DAYS = 180; // دورة المراجعة النصف سنوية (الدستور §5)
+const REVIEW_DUE_DAYS = CYCLE_DAYS; // المصدر الوحيد: constitution.js
 
 const MAX_TOTAL_BYTES   = 2 * 1024 * 1024; // 2MB إجمالي لكل إدخال
 const MAX_FILES_ENTRY   = 10;              // أقصى عدد مرفقات لكل إدخال
@@ -626,7 +626,7 @@ async function exportSelected() {
 }
 
 // ── شارة «مستحق للمراجعة» (الدستور §5: دورة روتينية كل 6 أشهر) ─────────────
-// يقارن آخر review_date لكل رمز مملوك بعتبة 180 يوماً — سهم لم يُراجع قط يُعد مستحقاً.
+// يقارن آخر review_date لكل رمز مملوك بعتبة CYCLE_DAYS المركزية.
 function renderDueBadge() {
   const el = document.getElementById('rl-due-banner');
   if (!el) return;

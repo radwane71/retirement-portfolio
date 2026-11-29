@@ -440,6 +440,12 @@ async function init() {
   if (!user) return;
   setActiveNav('nav-forecast');
   try {
+    const goalState = await loadUserSettingState(RET_GOAL_LS_KEY);
+    if (goalState.error) {
+      showToast(goalState.stale
+        ? '⚠️ هدف التقاعد من نسخة هذا الجهاز؛ تعذّرت المزامنة'
+        : '⚠️ تعذّر تحميل هدف التقاعد — ستظهر الفجوة صراحةً', 'warning');
+    }
     _hist = await loadHistoricalData();
     renderHistSummary();
     buildScenarios();
@@ -889,7 +895,7 @@ async function loadHistoricalData() {
         MARKET_CAP_BENCHMARK * (1 - perfWeight) + annCapGrowth * perfWeight
       ));
 
-  // ── هدف FIRE — localStorage cache (يُحدَّث من Supabase عند تحميل الداشبورد) ──
+  // ── هدف FIRE — cache محدّث remote-first في init قبل بناء السيناريوهات ──
   let fireGoal = { monthly: 0, swr: 4, target_year: 0 };
   try {
     const scopedKey = userLsKey('retirement_goal_v1');

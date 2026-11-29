@@ -3,6 +3,8 @@ let nwAssets    = [];
 let nwLiabs     = [];
 let autoStocks  = 0;
 let autoRe      = 0;
+let autoCash    = 0;
+let autoSukukData = {};
 let nwChart     = null;
 let _nwChartMode = 'line'; // 'line' | 'bar' | 'compare' | 'table'
 let compChart        = null;
@@ -200,12 +202,14 @@ async function init() {
 }
 
 async function loadAll() {
-  const [rSnap, rAssets, rLiabs, rHoldings, rRe] = await Promise.all([
+  const [rSnap, rAssets, rLiabs, rHoldings, rRe, rCash, rSukuk] = await Promise.all([
     supabaseClient.from('net_worth_snapshots').select('*').order('date', { ascending: true }),
     supabaseClient.from('nw_assets').select('*').eq('is_active', true).order('category'),
     supabaseClient.from('nw_liabilities').select('*').eq('is_active', true).order('category'),
     supabaseClient.from('holdings').select('shares, current_price'),
-    supabaseClient.from('real_estate').select('current_value, status').eq('is_active', true)
+    supabaseClient.from('real_estate').select('current_value, status, is_active').eq('is_active', true),
+    supabaseClient.from('portfolio_cash').select('amount, updated_at').limit(1).maybeSingle(),
+    loadUserSettingState(SUKUK_PLANNER_KEY),
   ]);
 
   // ══════════════════════════════════════════════════════════════════
@@ -217,7 +221,7 @@ async function loadAll() {
   // ══════════════════════════════════════════════════════════════════
   const _errs = [
     ['اللقطات', rSnap], ['الأصول', rAssets], ['الالتزامات', rLiabs],
-    ['الحيازات', rHoldings], ['العقارات', rRe],
+    ['الحيازات', rHoldings], ['العقارات', rRe], ['نقد المحفظة', rCash],
   ].filter(([, r]) => r && r.error).map(([n, r]) => `${n}: ${r.error.message || 'خطأ'}`);
   if (_errs.length) {
     showToast(`⛔ تعذّر تحميل البيانات — ${_errs.join(' · ')}. لم تُرسَم الصفحة، ولا تحفظ لقطة الآن.`, 'error');
@@ -231,6 +235,15 @@ async function loadAll() {
   // إلى إجمالي الأصول وصافي الثروة وكل النِّسب المبنية عليهما.
   autoStocks = (rHoldings.data || []).reduce((s, h) => s + (+h.shares || 0) * (+h.current_price || 0), 0);
   autoRe     = (rRe.data || []).filter(p => p.status !== 'sold').reduce((s, p) => s + (+p.current_value || 0), 0);
+  autoCash   = +(rCash.data?.amount || 0);
+  autoSukukData = rSukuk.value || {};
+  if (rSukuk.error) {
+    if (!rSukuk.stale) {
+      showToast('⛔ تعذّر تحميل الصكوك — لم تُرسم صفحة صافي الثروة', 'error');
+      throw new Error('networth sukuk source unavailable');
+    }
+    showToast('⚠️ الصكوك من نسخة هذا الجهاز؛ تعذّرت المزامنة', 'warning');
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -245,16 +258,20 @@ async function loadAll() {
 // للمالك، والفجوة تُسمّى صراحةً في وصف البطاقة بدل أن تُبتلع (م.20).
 // ══════════════════════════════════════════════════════════════════════
 function calcTotals() {
-  const manualAssets = nwAssets.reduce((s, a) => s + (+a.value || 0), 0);
-  const totalAssets  = autoStocks + autoRe + manualAssets;
-  const totalLiabs   = nwLiabs.reduce((s, l) => s + (+l.value || 0), 0);
-  const net          = totalAssets - totalLiabs;
-  return { totalAssets, totalLiabs, net, manualAssets };
+  const c = calculateNetWorthComponents({
+    holdings: [{ shares: 1, current_price: autoStocks }],
+    portfolioCash: autoCash,
+    sukukData: autoSukukData,
+    realEstate: [{ current_value: autoRe, status: 'owned', is_active: true }],
+    assets: nwAssets,
+    liabilities: nwLiabs,
+  });
+  return { ...c, totalLiabs: c.totalLiabilities, net: c.netWorth, manualAssets: c.otherAssets };
 }
 
 // ── ① الرقم القائد + بطاقتا الأصول/الالتزامات ────────────────
 function renderTotals() {
-  const { totalAssets, totalLiabs, net, manualAssets } = calcTotals();
+  const { totalAssets, totalLiabs, net, manualAssets, sukuk, dedupSukuk, excludedManualSukuk } = calcTotals();
   const setHtml = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
 
   // ملخّص الأصول اليدوية والالتزامات في تذييل الجدولين
@@ -296,9 +313,10 @@ function renderTotals() {
     ${kvsHtml([
       ['إجمالي الأصول', formatSAR(totalAssets)],
       ['إجمالي الالتزامات', formatSAR(totalLiabs)],
-      ['أصول تلقائية (أسهم + عقار)', formatSAR(autoStocks + autoRe)],
+      ['أصول تلقائية (أسهم + نقد + صكوك + عقار)', formatSAR(autoStocks + autoCash + sukuk + autoRe)],
       ['أصول يدوية', formatSAR(manualAssets)],
     ])}
+    ${dedupSukuk ? noteHtml('⚠️', `أُسقطت ${formatSAR(excludedManualSukuk)} صكوك يدوية لأن صفحة الصكوك هي المصدر المعتمد، منعاً للعد المزدوج.`, 'warn') : ''}
     ${totalLiabs === 0 && hasAssets
       ? noteHtml('🟢', 'لا التزامات مسجّلة — صافي الثروة يساوي إجمالي الأصول.', 'good')
       : ''}
@@ -307,10 +325,13 @@ function renderTotals() {
   // ── بطاقة الأصول ──
   const aGroups = [
     { name: 'محفظة الأسهم', value: autoStocks, color: seriesColor(NW_SERIES.stocks), sub: 'تلقائي' },
+    { name: 'نقد الوسيط',    value: autoCash,   color: seriesColor(2), sub: 'تلقائي' },
+    { name: 'الصكوك',          value: sukuk,      color: seriesColor(3), sub: 'تلقائي' },
     { name: 'العقارات',      value: autoRe,     color: seriesColor(NW_SERIES.realestate), sub: 'تلقائي' },
   ];
   const byAssetCat = {};
   nwAssets.forEach(a => {
+    if (dedupSukuk && a.category === 'sukuk') return;
     const k = a.category || 'other';
     byAssetCat[k] = (byAssetCat[k] || 0) + (+a.value || 0);
   });
@@ -407,12 +428,14 @@ function setCompMode(mode) {
 
 // ── ③ مصادر الثروة ────────────────────────────────────────────
 function renderCompositionChart() {
-  const { totalAssets, totalLiabs, net, manualAssets } = calcTotals();
+  const { totalAssets, totalLiabs, net, manualAssets, sukuk } = calcTotals();
   // المقام: الإجمالي القائم = الأصول + الالتزامات — تجمع الشرائح الأربع 100%
   const totalGross = totalAssets + totalLiabs;
 
   const segments = [
     { label: 'محفظة الأسهم', icon: '📈', value: autoStocks,   color: seriesColor(NW_SERIES.stocks) },
+    { label: 'نقد الوسيط',    icon: '💵', value: autoCash,     color: seriesColor(2) },
+    { label: 'الصكوك',          icon: '🧾', value: sukuk,        color: seriesColor(3) },
     { label: 'العقارات',      icon: '🏠', value: autoRe,       color: seriesColor(NW_SERIES.realestate) },
     { label: 'أصول أخرى',     icon: '🏦', value: manualAssets, color: seriesColor(NW_SERIES.manual) },
     { label: 'الالتزامات',    icon: '🔴', value: -totalLiabs,  color: seriesColor(NW_SERIES.liabs) },
@@ -809,6 +832,8 @@ async function saveSnapshot() {
   const snapshotJson = {
     auto_stocks:     autoStocks,
     auto_realestate: autoRe,
+    broker_cash:     autoCash,
+    sukuk:           activeSukukTotal(autoSukukData),
     assets:          nwAssets.map(a => ({ category: a.category, name: a.name, value: +a.value || 0 })),
     liabilities:     nwLiabs.map(l => ({ category: l.category, name: l.name, value: +l.value || 0 })),
     total_assets:    totalAssets,
