@@ -159,6 +159,16 @@ const body = id => (els.get(id) || {})._html || '';
       view.includes(new Intl.NumberFormat('ar-SA').format(100000))
       && view.includes(new Intl.NumberFormat('ar-SA').format(Math.round(100000 * 1.1 ** 10)))
       && view.includes('توزيع شهري'));
+    t('البطاقة توضّح عند إيقاف الضخ وإعادة الاستثمار', view.includes('بدون ضخ شهري')
+      && view.includes('لا تُعاد استثمارها') && view.includes('عائد التوزيع الابتدائي للمسارين 4.00%'));
+    ctx.renderHistoricalOutlook({ historicalPriceReturn: 0, marketBenchmark: 0.1 },
+      { ...settings, lumpSum: 2000, dcaPeriods: [{ amount: 8000, years: 5 }], reinvestDividends: true,
+        adjustInflation: true, inflationRate: 0.025 }, 0.04);
+    const configured = body('historical-outlook');
+    t('البطاقة تشرح مبلغ الضخ والدفعة الفورية والتضخم',
+      configured.includes(new Intl.NumberFormat('ar-SA').format(8000))
+      && configured.includes(new Intl.NumberFormat('ar-SA').format(2000))
+      && configured.includes('تضخم 2.50%'));
     ctx.renderHistoricalOutlook({ historicalPriceReturn: null, marketBenchmark: 0.1 }, settings, 0.04);
     t('غياب تاريخ المحفظة يترك مسار تاسي متاحاً', body('historical-outlook').includes('بيانات غير كافية')
       && body('historical-outlook').includes(new Intl.NumberFormat('ar-SA').format(Math.round(100000 * 1.1 ** 10))));

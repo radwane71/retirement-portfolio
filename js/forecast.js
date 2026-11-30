@@ -1167,16 +1167,39 @@ function renderHistoricalOutlook(hist, params, divRate) {
   };
   const rows = years.map(year => `<tr><th scope="row">${year} سنوات</th>
     ${cell(personal?.[year])}${cell(tasi?.[year])}</tr>`).join('');
-  const basis = params.adjustInflation ? "بقوة شراء اليوم" : "بالريال الاسمي";
+  const phase = buildPhaseSchedules(horizonYears * 12, params.reinvestDividends, outlookParams.dcaSchedule);
+  const contributions = [];
+  phase.dca.forEach((amount, month) => {
+    if (amount <= 0) return;
+    const last = contributions[contributions.length - 1];
+    if (last && last.amount === amount && last.start + last.months === month) {
+      last.months++;
+    } else {
+      contributions.push({ amount, start: month, months: 1 });
+    }
+  });
+  const today = new Date();
+  const monthLabel = new Intl.DateTimeFormat('ar-SA-u-ca-gregory', { month: 'long', year: 'numeric' });
+  const deposit = contributions.map(({ amount, start, months }) =>
+    `${fmt(amount)} شهريًا × ${months} شهر (من ${monthLabel.format(new Date(today.getFullYear(), today.getMonth() + start + 1, 1))})`
+  ).join('، ') || 'بدون ضخ شهري';
+  const basis = params.adjustInflation ? `بقوة شراء اليوم (تضخم ${pct(params.inflationRate)})` : "بالريال الاسمي";
   const shortHistory = personal && hist.yearsActive < 3 ? " · سجل المحفظة قصير" : "";
-  el.innerHTML = `<table class="outlook-table" aria-labelledby="historical-outlook-title">
+  const reinvestment = !phase.reinvest.some(Boolean) ? "لا تُعاد استثمارها"
+    : phase.reinvest.every(share => share === 1) ? "تُعاد بالكامل"
+    : "تُعاد حسب مرحلة الخطة";
+  el.innerHTML = `<p class="outlook-note"><strong>الضخ</strong> ${deposit}<br>
+    <strong>دفعة فورية</strong> ${params.lumpSum > 0 ? fmt(params.lumpSum) : "لا توجد"}
+    · <strong>التوزيعات</strong> ${reinvestment}</p>
+  <table class="outlook-table" aria-labelledby="historical-outlook-title">
     <thead><tr><th scope="col">بعد</th>
-      <th scope="col">أداء محفظتك${personal ? ` <small>(${pct(hist.historicalPriceReturn)})</small>` : ""}</th>
-      <th scope="col">أداء تاسي${tasi ? ` <small>(${pct(hist.marketBenchmark)})</small>` : ""}</th>
+      <th scope="col">أداء محفظتك${personal ? ` <small>(${pct(hist.historicalPriceReturn)} سعريًا/سنة)</small>` : ""}</th>
+      <th scope="col">أداء تاسي${tasi ? ` <small>(${pct(hist.marketBenchmark)} سعريًا/سنة)</small>` : ""}</th>
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>
-  <p class="outlook-note text-muted">${basis} · نفس الضخ وعائد توزيعات محفظتك للمسارين${shortHistory}</p>`;
+  <p class="outlook-note text-muted">${basis} · عائد التوزيع الابتدائي للمسارين ${pct(divRate)}${shortHistory}<br>
+    التوزيع الشهري متوسط تقديري عند نهاية المدة.</p>`;
 }
 
 function runForecast() {
