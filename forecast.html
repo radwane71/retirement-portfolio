@@ -499,6 +499,8 @@
       <div class="section-header">
         <h2 class="section-title" id="historical-outlook-title">نظرة سريعة بعد 5 و10 سنوات</h2>
       </div>
+      <label for="outlook-monthly">الضخ الشهري للفترة الأولى (ر.س)</label>
+      <input id="outlook-monthly" type="number" min="0" step="any" inputmode="decimal" onchange="setOutlookMonthly(this)">
       <div id="historical-outlook" aria-live="polite">جارٍ الحساب…</div>
     </section>
 
@@ -890,6 +892,6 @@
   <script src="js/tadawul-data.js?v=20260826b"></script>
   <script src="js/declutter.js?v=20260827a"></script>
   <script src="js/navtoggle.js?v=20260826b"></script>
-  <script src="js/forecast.js?v=20261130c"></script>
+  <script src="js/forecast.js?v=20261130e"></script>
 </body>
 </html>

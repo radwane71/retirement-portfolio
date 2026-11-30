@@ -1142,7 +1142,19 @@ function computeGoalYear(snapshots, goalType, goalAmount, inflRate = 0) {
 }
 
 // ── Run forecast ───────────────────────────────────────────────────────
+function setOutlookMonthly(input) {
+  const amount = input.value === "" ? 0 : input.valueAsNumber;
+  if (!Number.isFinite(amount) || amount < 0) { input.reportValidity(); return; }
+  const firstAmount = document.querySelector('.dca-period-row .dca-amount');
+  if (firstAmount) firstAmount.value = String(amount);
+  else if (amount > 0) addDcaPeriod(amount, 5);
+  updateDcaBar();
+  runForecast();
+}
+
 function renderHistoricalOutlook(hist, params, divRate) {
+  const input = document.getElementById('outlook-monthly');
+  if (input) input.value = document.querySelector('.dca-period-row .dca-amount')?.value || '0';
   const el = document.getElementById('historical-outlook');
   if (!el) return;
 
@@ -1199,7 +1211,39 @@ function renderHistoricalOutlook(hist, params, divRate) {
     <tbody>${rows}</tbody>
   </table>
   <p class="outlook-note text-muted">${basis} · عائد التوزيع الابتدائي للمسارين ${pct(divRate)}${shortHistory}<br>
-    التوزيع الشهري متوسط تقديري عند نهاية المدة.</p>`;
+    التوزيع الشهري متوسط تقديري عند نهاية المدة.</p>
+  ${historicalOutlookRisk(hist, outlookParams, phase, divRate)}`;
+}
+
+function historicalOutlookRisk(hist, params, phase, divYield) {
+  const pathCount = 2000;
+  const inflation = params.adjustInflation ? params.inflationRate : 0;
+  const divRisk = Number(document.getElementById('inp-div-risk')?.value ?? 0.35);
+  const pool = _recenterReturns(_tasiAnnualReturns(), hist.blendedCapGrowth ?? hist.marketBenchmark);
+  const random = _mulberry32(_hashSeed("historical-outlook-risk"));
+  const samples = Array.from({ length: pathCount }, () => _blockBootstrap(pool, 10, random, MC_BLOCK_YEARS));
+  const rows = [5, 10].map(years => {
+    const schedule = phase.dca.slice(0, years * 12);
+    const contributed = schedule.reduce((sum, payment, i) =>
+      sum + payment / (1 + inflation) ** ((i + 1) / 12), params.startValue + params.lumpSum);
+    if (!(contributed > 0)) return `<tr><th scope="row">${years} سنوات</th><td colspan="4">لا يوجد رأس مال للمقارنة</td></tr>`;
+    const cfg = { ...params, horizonYears: years, schedule, reinvestByMonth: phase.reinvest,
+      divYield, divRisk, realCashInflation: inflation };
+    const results = samples.map(path => {
+      const result = _simulateMcPath(path, cfg);
+      return (result.atRetirement / (1 + inflation) ** years + result.cashDividends - contributed) / contributed;
+    }).sort((a, b) => a - b);
+    const loss = results.filter(result => result < -1e-10).length / pathCount;
+    const signed = value => Math.abs(value) < 0.00005 ? "0%" : (value > 0 ? "+" : "") + pct(value);
+    const cells = [10, 50, 90].map(p => `<td>${signed(_percentile(results, p))}</td>`).join("");
+    return `<tr><th scope="row">${years} سنوات</th>${cells}<td>${(loss * 100).toFixed(1)}%</td></tr>`;
+  }).join("");
+  return `<h3 class="section-title">الربح أو الخسارة مقارنةً برأس المال</h3>
+    <div class="table-wrapper"><table class="outlook-table" aria-label="نطاق الربح والخسارة">
+    <thead><tr><th scope="col">بعد</th><th scope="col">ضعيف (10)</th><th scope="col">وسيط (50)</th>
+    <th scope="col">قوي (90)</th><th scope="col">مسارات خاسرة</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>
+    <p class="outlook-note text-muted">نسب تراكمية من ${pathCount.toLocaleString("ar-SA")} مسار محاكاة. تشمل التوزيعات النقدية المستلمة، والنتائج ${params.adjustInflation ? "بقوة شراء اليوم" : "بالريال الاسمي"}.</p>`;
 }
 
 function runForecast() {
@@ -1413,6 +1457,9 @@ function _simulateMcPath(returns, cfg) {
   const { startValue, lumpSum, horizonYears, schedule, divYield,
           reinvestByMonth, inflationRate, wd, divRisk } = cfg;
   let value = startValue + lumpSum;
+  let cashDividends = 0;
+  const cashDiscount = (1 + (cfg.realCashInflation || 0)) ** (1 / 12);
+  let cashFactor = 1;
   const gBase = (typeof DIV_GROWTH_WEIGHTED === 'number') ? DIV_GROWTH_WEIGHTED : 0.0276;
   // عائد **الاتجاه** على القيمة السوقية: ينمو التوزيع بـم.7 وينجرف مقابل السعر
   let trendYield = divYield;
@@ -1430,7 +1477,10 @@ function _simulateMcPath(returns, cfg) {
       value *= (1 + mCap);
       trendYield = Math.max(0, trendYield * mDrift);
       const div = value * ((trendYield * (1 - shortfall)) / 12);
-      value += div * reinvestByMonth[y * 12 + m];
+      const reinvestShare = reinvestByMonth[y * 12 + m];
+      value += div * reinvestShare;
+      cashFactor *= cashDiscount;
+      cashDividends += div * (1 - reinvestShare) / cashFactor;
       value += schedule[y * 12 + m] || 0;
       if (value < 0) value = 0;
     }
@@ -1464,7 +1514,7 @@ function _simulateMcPath(returns, cfg) {
     }
   }
 
-  return { atRetirement, endValue: value, depletedAtYear, yieldAtRetirement };
+  return { atRetirement, endValue: value, depletedAtYear, yieldAtRetirement, cashDividends };
 }
 
 function runMonteCarlo() {
