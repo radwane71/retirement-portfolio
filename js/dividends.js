@@ -1701,7 +1701,8 @@ function renderDividendQuality() {
             <th>الاستمرارية<br><span class="small text-muted">/35 — دفع فعلي + مبلغ</span></th>
             <th>نمو التوزيع<br><span class="small text-muted">/35 — بـ DPS</span></th>
             <th>ثبات التوزيع<br><span class="small text-muted">/30 — بـ DPS</span></th>
-            <th>نوافذ 12 شهراً<br><span class="small text-muted">مكتملة / الكل</span></th>
+            <th>الدفعات المستلمة</th>
+            <th>نوافذ التقييم السنوية</th>
             <th>نمو سنوي<br><span class="small text-muted">DPS — نافذة مقابل نافذة</span></th>
             <th>آخر توزيع<br><span class="small text-muted">المبلغ الفعلي</span></th>
             <th>الاتجاه</th>
@@ -1738,9 +1739,11 @@ function renderDividendQuality() {
               <td style="text-align:center">${scoreBadge(s.continuityScore, `انتظام الدفع الفعلي × نضج السجل × عامل القطع${s.worstDrop > 0.10 ? ` — أشد هبوط ${(s.worstDrop*100).toFixed(0)}%` : ''}${s.broken ? ' — تأخّر آخر توزيع مسجّل عن الدورية المقدّرة' : ''}`)}</td>
               <td style="text-align:center">${scoreBadge(s.growthScore, 'نمو DPS بين نوافذ الاثني عشر شهراً', 'يحتاج نافذة أخرى — النمو متاح من نافذتين مكتملتين (~24 شهراً من التوزيعات)')}</td>
               <td style="text-align:center">${scoreBadge(s.volatilityScore, 'انخفاض تذبذب DPS بين النوافذ (CV)', 'يحتاج نافذة أخرى — الثبات متاح من ثلاث نوافذ مكتملة')}</td>
-                            <td class="num">
-                <span title="النافذة تُفحص حسب عدد الدفعات المتوقع (${s.expectedPerWindow}) وامتدادها الزمني">${s.nFull}/${s.nWindows} مكتملة</span>
+                            <td class="num">${s.recordedCount} في السجل
                 <br><span class="small text-muted">آخر 12 شهرًا: ${s.trailingCount} دفعة · ${formatSAR(s.trailingAmount)}</span>
+              </td>
+              <td class="num" title="يُتوقع ${s.expectedPerWindow} دفعة ضمن نافذة التقييم حسب الدورية المقدّرة">
+                ${s.nFull ? `مكتملة: ${s.nFull} من ${s.nWindows}` : "لا توجد نافذة مكتملة بعد"}
                 ${s.scoredCount < s.recordedCount ? `<br><span class="small text-muted">${s.scoredCount} من ${s.recordedCount} دفعة تدخل حساب DPS</span>` : ""}
               </td>
               <td title="${s.nFull >= 3 ? 'CAGR عبر النوافذ المكتملة'
