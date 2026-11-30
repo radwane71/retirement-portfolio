@@ -578,6 +578,24 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
     +(h.match(/font-weight:700;color:[^"]+">(\d+)</) || [0, 0])[1] >= 80,
     (h.match(/font-weight:700;color:[^"]+">(\d+)</) || [])[1]);
 
+  // Four booked payouts, three in the past year and one booked for the future.
+  vm.runInContext(`
+    const qualityNow = new Date();
+    const qualityDate = days => {
+      const d = new Date(qualityNow.getFullYear(), qualityNow.getMonth(), qualityNow.getDate() + days);
+      return [d.getFullYear(), d.getMonth()+1, d.getDate()].map(n => String(n).padStart(2,'0')).join('-');
+    };
+    dividends = [[-394,88.57],[-273,122.57],[-104,129.78],[-12,129.78],[30,999]].map(([days,amount]) =>
+      ({ ticker:'4333', name:'تعليم ريت', date:qualityDate(days), amount }));
+    txBuyRows = [{ ticker:'4333', type:'buy', date:qualityDate(-500), shares:100 }];
+    _invalidateSharesCache();
+  `, c);
+  c.renderDividendQuality();
+  const taleem = byId('div-quality-body')._html;
+  t('السجل غير المكتمل لا يساوي درجة صفر', /بانتظار نافذة مكتملة/.test(taleem) && !/width:null%/.test(taleem));
+  t('تعليم ريت يعرض ثلاث دفعات فعلية ويتجاهل المستقبل', /آخر 12 شهرًا: 3 دفعة/.test(taleem) && taleem.includes('382.13'));
+  t('آخر توزيع يعرض آخر دفعة منفردة', /<td class="num">129.78/.test(taleem));
+
   const div = fs.readFileSync(ROOT + 'js/dividends.js', 'utf8');
   t('المنح تُقرأ من txBuyRows لا من متغيّر غير موجود',
     /const grants = \(txBuyRows \|\| \[\]\)/.test(div));

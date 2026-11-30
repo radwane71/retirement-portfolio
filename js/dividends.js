@@ -1409,15 +1409,9 @@ function renderDividendQuality() {
   const el = document.getElementById('div-quality-body');
   if (!el) return;
 
-  // ── بناء 1: المبالغ الإجمالية (للعرض فقط — "آخر توزيع مستلم") ──
-  const byTickerYear = {};
-  dividends.forEach(d => {
-    const t = d.ticker;
-    const y = +d.year;
-    if (!t || !y) return;
-    if (!byTickerYear[t]) byTickerYear[t] = {};
-    byTickerYear[t][y] = (byTickerYear[t][y] || 0) + +d.amount;
-  });
+  const now = new Date();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const trailingCutoff = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
 
   // ── بناء 2: سلسلة DPS مؤرّخة — أساس نوافذ الاثني عشر شهراً ──────────────
   // المشكلة الأساسية: المبلغ الإجمالي يتأثر بحجم مركزك (شراء/بيع جزئي).
@@ -1441,15 +1435,14 @@ function renderDividendQuality() {
   const dpsNormalized     = {};  // ticker → هل تتوفر بيانات المعاملات؟
 
   dividends.forEach(d => {
-    const t = d.ticker;
-    if (!t) return;
-    const divDate = _divSortDate(d);              // تاريخ التوزيع
-    const dt      = parseDateLocal(divDate) || new Date(divDate);
-    if (!dt || isNaN(dt)) return;
+    const t = String(d.ticker ?? '').trim().toUpperCase();
+    const amount = Number(d.amount);
+    if (!t || !Number.isFinite(amount) || amount <= 0 || (!d.date && !(+d.year && +d.month))) return;
+    const divDate = _divSortDate(d);
+    const dt = parseDateLocal(divDate);
+    if (!dt || !Number.isFinite(dt.getTime()) || dt >= tomorrow) return;
     const ms = dt.getTime();
-
-    (rawSeriesByTicker[t] = rawSeriesByTicker[t] || []).push({ t: ms, dps: +d.amount });
-
+    (rawSeriesByTicker[t] = rawSeriesByTicker[t] || []).push({ t: ms, dps: amount });
     const sharesAtDiv = _sharesAtDate(t, divDate); // أسهمك وقت التوزيع
     if (sharesAtDiv < 0.001) return;               // لا أسهم مسجّلة وقتها
     (dpsSeriesByTicker[t] = dpsSeriesByTicker[t] || []).push({ t: ms, dps: +d.amount / sharesAtDiv });
@@ -1503,10 +1496,7 @@ function renderDividendQuality() {
     if (touched) _grantRestated[t] = { count: touched, grants: factors.map(g => g.date) };
   });
 
-  const tickers = Object.keys(byTickerYear).filter(t => {
-    const yrs = Object.keys(byTickerYear[t]).length;
-    return yrs >= 1;
-  });
+  const tickers = Object.keys(rawSeriesByTicker);
 
   if (!tickers.length) {
     el.innerHTML = `<div class="empty-state"><div class="icon">📊</div>
@@ -1521,31 +1511,17 @@ function renderDividendQuality() {
     const isDPS  = !!dpsNormalized[ticker];
     const series = (isDPS ? dpsSeriesByTicker[ticker] : rawSeriesByTicker[ticker]) || [];
 
-    // المبلغ الفعلي المستلم (للعرض — دائماً من الخام بغض النظر عن المصدر)
-    const rawYearMap = byTickerYear[ticker];
-    const rawYears   = Object.keys(rawYearMap || {}).map(Number).sort((a, b) => a - b);
-    const lastRawAmt = rawYears.length ? (rawYearMap[rawYears[rawYears.length - 1]] || 0) : 0;
-
-    const h    = holdings.find(x => x.ticker === ticker);
-    const name = h?.name || dividends.find(d => d.ticker === ticker)?.name || ticker;
+    const raw = rawSeriesByTicker[ticker];
+    const trailing = raw.filter(payment => payment.t >= trailingCutoff.getTime());
+    const h = holdings.find(x => x.ticker === ticker);
+    const name = h?.name || dividends.find(d => String(d.ticker).trim().toUpperCase() === ticker)?.name || ticker;
     const base = {
       ticker, name, isDPS, inPortfolio: !!h,
-      restated: _grantRestated[ticker] || null,   // م.22 — أُعيد بيان DPS لمنحة
-      lastAmount: lastRawAmt,
-      // ⚠️ مدى **النوافذ المحسوبة** لا مدى السجل الخام: `series` تُسقط
-      // التوزيعات التي لا معاملة قبلها، فسهمٌ توزيعاته 2023–2026 وأول شراء
-      // له 2025 كان يعرض «2/2 (2023–2026)» بينما النافذتان تغطيان 2025–2026.
-      firstYear: series.length ? new Date(series[0].t).getFullYear() : rawYears[0],
-      lastYear:  series.length ? new Date(series[series.length - 1].t).getFullYear()
-                               : rawYears[rawYears.length - 1],
+      restated: _grantRestated[ticker] || null,
+      scoredCount: series.length, recordedCount: raw.length,
+      trailingCount: trailing.length, trailingAmount: trailing.reduce((sum, p) => sum + p.dps, 0),
+      lastAmount: raw[raw.length - 1].dps,
     };
-
-    if (!series.length) {
-      return { ...base, nWindows: 0, nFull: 0, freq: 1, expectedPerWindow: 1,
-        yoy: null, cagrWin: null, cv: null, broken: false, worstDrop: 0,
-        continuityScore: 0, growthScore: null, volatilityScore: null,
-        totalScore: 0, provisional: true, trend: 'new' };
-    }
 
     const DAY = 86400000;
 
@@ -1599,7 +1575,7 @@ function renderDividendQuality() {
       const start = Math.max(0, end - expectedPerWindow);
       const pts   = series.slice(start, end);
       // بداية الفترة التي تغطيها النافذة = الدفعة السابقة لها (أو دورة واحدة قبلها)
-      const prevT = start > 0 ? series[start - 1].t : pts[0].t - medGap * DAY;
+      const prevT = start > 0 ? series[start - 1].t : pts[0].t - (365 / expectedPerWindow) * DAY;
       const spanDays = Math.round((pts[pts.length - 1].t - prevT) / DAY);
       windows.push({
         idx: windows.length,
@@ -1669,7 +1645,7 @@ function renderDividendQuality() {
     //     (نفس عتبة استبعاد الدخل المتوقع — الدستور §4 الفلتر 1)
     const daysSinceLast = Math.floor((Date.now() - anchor) / DAY);
     const broken = daysSinceLast > dividendStaleDays(freq);
-    const continuityScore = Math.round(35 * regularity * maturity * cutFactor * (broken ? 0.15 : 1));
+    const continuityScore = nFull ? Math.round(35 * regularity * maturity * cutFactor * (broken ? 0.15 : 1)) : null;
 
     // ── الدرجة الكلية: تُطبَّع على المحاور المتاحة فقط (من 100) ──
     // إذا لم يتوفر النمو/الثبات بعد، لا نحشو أصفاراً ولا ثوابت — بل نقسم
@@ -1677,7 +1653,7 @@ function renderDividendQuality() {
     let sumAvail = continuityScore, maxAvail = 35;
     if (growthScore     != null) { sumAvail += growthScore;     maxAvail += 35; }
     if (volatilityScore != null) { sumAvail += volatilityScore; maxAvail += 30; }
-    const totalScore  = Math.round(sumAvail / maxAvail * 100);
+    const totalScore = nFull ? Math.round(sumAvail / maxAvail * 100) : null;
     const provisional = (growthScore == null || volatilityScore == null);
 
     // الاتجاه: من آخر نافذتين مكتملتين (وإلا «جديد» — لا نحكم بعد)
@@ -1696,7 +1672,7 @@ function renderDividendQuality() {
       continuityScore, growthScore, volatilityScore,
       totalScore, provisional, trend,
     };
-  }).sort((a, b) => b.totalScore - a.totalScore);
+  }).sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1));
 
   // ── رسم الجدول ─────────────────────────────────────────────
   const scoreColor = s => s >= 75 ? '#3fb950' : s >= 50 ? '#f0b429' : '#f85149';
@@ -1770,18 +1746,21 @@ function renderDividendQuality() {
               <td>${esc(s.name)}</td>
               <td>
                 <div style="display:flex;align-items:center;gap:8px">
-                  <span style="font-size:1.1rem;font-weight:700;color:${totalColor}">${s.totalScore}</span>
-                  ${s.provisional ? `<span title="درجة مبدئية — مقيسة على المحاور المتاحة فقط (السجل أقصر من اللازم لقياس النمو/الثبات)" style="font-size:.62rem;color:var(--text-muted);cursor:help">مبدئي</span>` : ''}
-                  <div style="flex:1;height:6px;background:var(--bg-3);border-radius:3px;min-width:60px">
+                  <span style="font-size:1.1rem;font-weight:700;color:${s.totalScore == null ? "var(--text-muted)" : totalColor}">${s.totalScore ?? "—"}</span>
+                  ${s.totalScore == null ? '<span class="small text-muted">بانتظار نافذة مكتملة</span>' : s.provisional ? `<span title="درجة مبدئية — مقيسة على المحاور المتاحة فقط (السجل أقصر من اللازم لقياس النمو/الثبات)" style="font-size:.62rem;color:var(--text-muted);cursor:help">مبدئي</span>` : ''}
+                  ${s.totalScore == null ? "" : `<div style="flex:1;height:6px;background:var(--bg-3);border-radius:3px;min-width:60px">
                     <div style="width:${s.totalScore}%;height:100%;background:${totalColor};border-radius:3px"></div>
-                  </div>
+                  </div>`}
                 </div>
               </td>
               <td style="text-align:center">${scoreBadge(s.continuityScore, `انتظام الدفع الفعلي × نضج السجل × عامل القطع${s.worstDrop > 0.10 ? ` — أشد هبوط ${(s.worstDrop*100).toFixed(0)}%` : ''}${s.broken ? ' — ⛔ انقطاع: التوزيع متوقف' : ''}`)}</td>
               <td style="text-align:center">${scoreBadge(s.growthScore, 'نمو DPS بين نوافذ الاثني عشر شهراً', 'يحتاج نافذة أخرى — النمو متاح من نافذتين مكتملتين (~24 شهراً من التوزيعات)')}</td>
               <td style="text-align:center">${scoreBadge(s.volatilityScore, 'انخفاض تذبذب DPS بين النوافذ (CV)', 'يحتاج نافذة أخرى — الثبات متاح من ثلاث نوافذ مكتملة')}</td>
-              <td class="num" title="النافذة = 12 شهراً من آخر توزيعة للخلف. «مكتملة» = دفعاتها ≥ ${s.expectedPerWindow} (المتوقَّع من دوريتها)">${s.nFull}/${s.nWindows}
-                <span class="small text-muted">(${s.firstYear}–${s.lastYear})</span></td>
+                            <td class="num">
+                <span title="النافذة تُفحص حسب عدد الدفعات المتوقع (${s.expectedPerWindow}) وامتدادها الزمني">${s.nFull}/${s.nWindows} مكتملة</span>
+                <br><span class="small text-muted">آخر 12 شهرًا: ${s.trailingCount} دفعة · ${formatSAR(s.trailingAmount)}</span>
+                ${s.scoredCount < s.recordedCount ? `<br><span class="small text-muted">${s.scoredCount} من ${s.recordedCount} دفعة تدخل حساب DPS</span>` : ""}
+              </td>
               <td title="${s.nFull >= 3 ? 'CAGR عبر النوافذ المكتملة'
                 : s.nFull >= 2
                   ? (s.yoyGap ? `مُسنوى عبر ${s.yoyGap} نوافذ — النافذتان المكتملتان غير متجاورتين (دفعة مفقودة أو نافذة دخول بينهما)`
