@@ -900,6 +900,7 @@ async function loadHistoricalData() {
 
   return {
     currentValue, costBasis, netCapital,
+    historicalPriceReturn: !rTx.error && !rH.error ? _priceXirr : null,
     annCapGrowth: _growthBad ? null : annCapGrowth,   // تشخيص لا تنبؤ
     growthFallback: _growthBad,            // هل استُبدل بالمعيار؟ يُعلَن في الواجهة
     blendedCapGrowth,                      // المستخدم فعلياً في السيناريوهات
@@ -1141,6 +1142,43 @@ function computeGoalYear(snapshots, goalType, goalAmount, inflRate = 0) {
 }
 
 // ── Run forecast ───────────────────────────────────────────────────────
+function renderHistoricalOutlook(hist, params, divRate) {
+  const el = document.getElementById('historical-outlook');
+  if (!el) return;
+
+  const years = [5, 10];
+  const horizonYears = years[years.length - 1];
+  const outlookParams = {
+    ...params,
+    horizonYears,
+    dcaSchedule: buildDcaSchedule(params.dcaPeriods, horizonYears * 12),
+  };
+  const divGrowth = (typeof DIV_GROWTH_WEIGHTED === 'number') ? DIV_GROWTH_WEIGHTED : 0.0276;
+  const project = capRate => Number.isFinite(capRate) && capRate > -1
+    ? projectScenario({ capRate, divRate, divGrowth }, outlookParams)
+    : null;
+  const personal = project(hist.historicalPriceReturn);
+  const tasi = project(hist.marketBenchmark);
+  const cell = snapshot => {
+    if (!snapshot) return '<td>بيانات غير كافية</td>';
+    const value = params.adjustInflation ? snapshot.realValue : snapshot.value;
+    const income = params.adjustInflation ? snapshot.monthlyIncomeReal : snapshot.monthlyIncome;
+    return `<td><strong>${fmt(value)}</strong><small>${fmt(income)} توزيع شهري</small></td>`;
+  };
+  const rows = years.map(year => `<tr><th scope="row">${year} سنوات</th>
+    ${cell(personal?.[year])}${cell(tasi?.[year])}</tr>`).join('');
+  const basis = params.adjustInflation ? "بقوة شراء اليوم" : "بالريال الاسمي";
+  const shortHistory = personal && hist.yearsActive < 3 ? " · سجل المحفظة قصير" : "";
+  el.innerHTML = `<table class="outlook-table" aria-labelledby="historical-outlook-title">
+    <thead><tr><th scope="col">بعد</th>
+      <th scope="col">أداء محفظتك${personal ? ` <small>(${pct(hist.historicalPriceReturn)})</small>` : ""}</th>
+      <th scope="col">أداء تاسي${tasi ? ` <small>(${pct(hist.marketBenchmark)})</small>` : ""}</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table>
+  <p class="outlook-note text-muted">${basis} · نفس الضخ وعائد توزيعات محفظتك للمسارين${shortHistory}</p>`;
+}
+
 function runForecast() {
   if (!_hist || !_scenarios.length) return;
 
@@ -1188,6 +1226,7 @@ function runForecast() {
     document.getElementById('chart-legend').style.display = 'flex';
     renderChart(horizonYears, goalAmount);
   }
+  renderHistoricalOutlook(_hist, params, divYieldToUse);
   renderMilestoneTable(horizonYears);
   renderGoalPanel(horizonYears, goalAmount);
   renderScenarioDetail(horizonYears);

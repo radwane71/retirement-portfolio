@@ -149,6 +149,21 @@ const body = id => (els.get(id) || {})._html || '';
   t('ملخّص الأداء التاريخي مرسوم', body('hist-summary').length > 20,
     'الطول = ' + body('hist-summary').length);
 
+  {
+    const settings = { startValue: 100000, lumpSum: 0, dcaPeriods: [], horizonYears: 5,
+      reinvestDividends: false, adjustInflation: false, inflationRate: 0 };
+    ctx.renderHistoricalOutlook({ historicalPriceReturn: 0, marketBenchmark: 0.1, yearsActive: 2 }, settings, 0.04);
+    const view = body('historical-outlook');
+    t('بطاقة المقارنة تعرض معالم 5 و10 سنوات حتى عند اختيار أفق 5', /5 سنوات/.test(view) && /10 سنوات/.test(view));
+    t('تستخدم أداءين مختلفين مع دخل توزيعات شهري متسق',
+      view.includes(new Intl.NumberFormat('ar-SA').format(100000))
+      && view.includes(new Intl.NumberFormat('ar-SA').format(Math.round(100000 * 1.1 ** 10)))
+      && view.includes('توزيع شهري'));
+    ctx.renderHistoricalOutlook({ historicalPriceReturn: null, marketBenchmark: 0.1 }, settings, 0.04);
+    t('غياب تاريخ المحفظة يترك مسار تاسي متاحاً', body('historical-outlook').includes('بيانات غير كافية')
+      && body('historical-outlook').includes(new Intl.NumberFormat('ar-SA').format(Math.round(100000 * 1.1 ** 10))));
+  }
+
   // عرض المخرَجات للفحص اليدوي: DUMP=1 node tests/forecast-smoke.js
   if (process.env.DUMP) {
     const plain = h => String(h).replace(/<[^>]+>/g, ' ').replace(/[ 	]+/g, ' ').trim();
