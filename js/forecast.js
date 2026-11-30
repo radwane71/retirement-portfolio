@@ -1235,15 +1235,20 @@ function historicalOutlookRisk(hist, params, phase, divYield) {
     }).sort((a, b) => a - b);
     const loss = results.filter(result => result < -1e-10).length / pathCount;
     const signed = value => Math.abs(value) < 0.00005 ? "0%" : (value > 0 ? "+" : "") + pct(value);
-    const cells = [10, 50, 90].map(p => `<td>${signed(_percentile(results, p))}</td>`).join("");
-    return `<tr><th scope="row">${years} سنوات</th>${cells}<td>${(loss * 100).toFixed(1)}%</td></tr>`;
+    const cells = [10, 50, 90].map(p => {
+      const value = _percentile(results, p);
+      const state = Math.abs(value) < 0.00005 ? "flat" : value > 0 ? "gain" : "loss";
+      return `<td><span class="outlook-result outlook-${state}">${signed(value)}</span></td>`;
+    }).join("");
+    return `<tr><th scope="row">${years} سنوات</th>${cells}<td><span class="outlook-result outlook-${loss > 0 ? "loss" : "flat"}">${(loss * 100).toFixed(1)}%</span></td></tr>`;
   }).join("");
-  return `<h3 class="section-title">الربح أو الخسارة مقارنةً برأس المال</h3>
+  return `<h3 class="section-title">📊 الربح أو الخسارة مقارنةً برأس المال</h3>
+    <p class="outlook-note"><strong>80% من المسارات بين الحدّين</strong> · 10% تقريبًا دون الحد الأضعف و10% فوق الحد الأقوى.</p>
     <div class="table-wrapper"><table class="outlook-table" aria-label="نطاق الربح والخسارة">
-    <thead><tr><th scope="col">بعد</th><th scope="col">ضعيف (10)</th><th scope="col">وسيط (50)</th>
-    <th scope="col">قوي (90)</th><th scope="col">مسارات خاسرة</th></tr></thead>
+    <thead><tr><th scope="col">بعد</th><th scope="col">📉 الحد الأضعف</th><th scope="col">🎯 الوسيط</th>
+    <th scope="col">📈 الحد الأقوى</th><th scope="col">⚠️ مسارات خاسرة</th></tr></thead>
     <tbody>${rows}</tbody></table></div>
-    <p class="outlook-note text-muted">نسب تراكمية من ${pathCount.toLocaleString("ar-SA")} مسار محاكاة. تشمل التوزيعات النقدية المستلمة، والنتائج ${params.adjustInflation ? "بقوة شراء اليوم" : "بالريال الاسمي"}.</p>`;
+    <p class="outlook-note text-muted">نسب تراكمية من ${pathCount.toLocaleString("ar-SA")} مسار مبني على تاريخ تاسي. الوسيط يقسم النتائج إلى نصفين. نسبة الخسارة تُحسب من جميع المسارات. تشمل النتائج التوزيعات النقدية المستلمة وهي ${params.adjustInflation ? "بقوة شراء اليوم" : "بالريال الاسمي"}.</p>`;
 }
 
 function runForecast() {
