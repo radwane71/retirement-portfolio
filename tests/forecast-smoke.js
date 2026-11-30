@@ -210,6 +210,43 @@ const body = id => (els.get(id) || {})._html || '';
     t('حارس NaN ما زال قائماً', /_growthBad/.test(fsrc) && /growthFallback/.test(fsrc));
   }
 
+  {
+    const year = new Date().getFullYear();
+    const horizon = getEl('inp-horizon');
+    horizon.options = [{ value: '20' }, { value: '35' }];
+    horizon.appendChild = option => horizon.options.push(option);
+    if (year < 2045 && year >= 2000) {
+      ctx.applyFireGoal();
+      t('تطبيق هدف التقاعد يختار 2045 بدقة', Number(horizon.value) === 2045 - year);
+    }
+    t('هدف الإسقاط يطابق خطة التقاعد', Number(getEl('inp-goal-amount').value) === 1800000);
+    getEl('inp-withdraw-end-year').value = '2055';
+    getEl('inp-withdraw-enable').checked = true;
+    horizon.value = '35';
+    let result;
+    const render = ctx._renderMonteCarlo;
+    ctx._renderMonteCarlo = output => { result = output; };
+    ctx.runMonteCarlo();
+    ctx._renderMonteCarlo = render;
+    if (year < 2045) t('مونتي كارلو يستخدم 2045 وبقاء 10 سنوات بغض النظر عن أفق الرسم',
+      result?.retireCalYear === 2045 && result.wd.enabled && result.wd.years === 10);
+
+    const years = Math.max(5, 2049 - year);
+    const scenario = { capRate: 0.03, divRate: 0.045, divGrowth: 0.0276 };
+    const schedule = ctx.buildDcaSchedule([{ amount: 8000, years }], years * 12);
+    const phase = ctx.buildPhaseSchedules(years * 12, true, schedule);
+    const common = { startValue: 100000, lumpSum: 10000, horizonYears: years, inflationRate: 0.025 };
+    const fixed = ctx.projectScenario(scenario, { ...common, dcaSchedule: schedule,
+      reinvestDividends: true, adjustInflation: true }).at(-1);
+    const mc = ctx._simulateMcPath(new Array(years).fill(scenario.capRate), { ...common,
+      schedule: phase.dca, reinvestByMonth: phase.reinvest, divYield: scenario.divRate, divRisk: 0 });
+    t('الإسقاط والمحاكاة يتطابقان عند عوائد ثابتة عبر جميع المراحل', Math.abs(fixed.value - mc.atRetirement) < 1e-6);
+    t('الدفعة الأولى والضخّ الفعلي يظهران في إجمالي المساهمات',
+      fixed.cumAdded === 10000 + phase.dca.reduce((sum, payment) => sum + payment, 0));
+    t('آخر عائد سنوي لتاسي يطابق إغلاقي تداول 2024 و2025',
+      Math.abs(ctx._tasiAnnualReturns().at(-1) - (10490.69 / 12036.5 - 1)) < 1e-12);
+  }
+
   // ══ رقم واحد لهدفك، لا رقمان ══
   {
     const html = body('constitution-milestones');

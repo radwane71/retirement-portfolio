@@ -26,7 +26,7 @@ function _tasiLossShareTxt() {
 // الاحتياطية العامة التي يحذّر التعليق نفسه من تثبيتها نصّاً.
 
 // ══════════════════════════════════════════════════════════════════════
-// 📊 احتمال حدوث كل سيناريو وفق أداء تاسي الفعلي (2005-2024)
+// 📊 مقارنة السيناريوهات بتاريخ تاسي
 // لا نستخدم عوائد السنة الواحدة (تتأرجح −57% ↔ +104%) بل عوائد الفترات الطويلة
 // المتداخلة (10/15/20 سنة) لأنها الأنسب لإسقاط تقاعدي طويل المدى.
 // المصدر: آخر إغلاق أسبوعي ضمن كل سنة من بيانات تاسي التاريخية (Investing.com)
@@ -41,11 +41,18 @@ const TASI_POOL_FROM_YEAR = 2004;
 // سليمة حتى لو تغيّر ترتيب التحميل يوماً.
 const _BREAK_LBL = (typeof STRUCTURAL_BREAK_LABEL === 'string')
   ? STRUCTURAL_BREAK_LABEL : 'أكتوبر 2016 — رؤية 2030';
+// Saudi Exchange Annual Statistical Reports (2016 and 2025), year-end closes.
 const TASI_PRICE_YE = [
-  8206.23, 16749.95, 7933.29, 10721.61, 4802.99, 6121.76, 6620.75, 6418.13,
-  6940.31, 8618.12, 8409.54, 6911.76, 7240.66, 7224.29, 7790.86, 8358.85,
-  8760.08, 11199.84, 10485.29, 11928.89, 12102.55,
-]; // 2004 … 2024 (آخر إغلاق أسبوعي ضمن كل سنة)
+  8206.23, 16712.64, 7933.29, 11038.66, 4802.99, 6121.76, 6620.75, 6417.73,
+  6801.22, 8535.60, 8333.30, 6911.76, 7210.43, 7226.32, 7826.73, 8389.23,
+  8689.53, 11281.71, 10478.46, 11967.39, 12036.50, 10490.69,
+];
+const TASI_POOL_TO_YEAR = TASI_POOL_FROM_YEAR + TASI_PRICE_YE.length - 1;
+const TASI_BENCHMARK_FROM_YEAR = 2010;
+const MARKET_CAP_BENCHMARK = Math.pow(
+  TASI_PRICE_YE[TASI_PRICE_YE.length - 1] / TASI_PRICE_YE[TASI_BENCHMARK_FROM_YEAR - TASI_POOL_FROM_YEAR],
+  1 / (TASI_POOL_TO_YEAR - TASI_BENCHMARK_FROM_YEAR)
+) - 1;
 
 window.CARD_INFO = {
   'scenarios': {
@@ -55,14 +62,14 @@ window.CARD_INFO = {
     // و«−57% في 2008» والفعلي **−55.2%** (لأن المصفوفة تستعمل آخر إغلاق
     // أسبوعي لا إغلاق نهاية السنة). رقمٌ مكتوب يجمد، والمصدر يتحرّك.
     body: `
-      <p>بدل توقّع رقم واحد للمستقبل (وهمٌ مستحيل)، نعرض ثلاثة مسارات للنمو <strong>أساسها معيار تاسي</strong> (نمو سعري ~4.4% للفترة الحديثة 2010-2024، + توزيعاتك).</p>
+      <p>بدل توقّع رقم واحد للمستقبل (وهمٌ مستحيل)، نعرض ثلاثة مسارات للنمو <strong>أساسها معيار تاسي</strong> (نمو سعري ${pct(MARKET_CAP_BENCHMARK)} للفترة ${TASI_BENCHMARK_FROM_YEAR}–${TASI_POOL_TO_YEAR}، + توزيعاتك).</p>
       <div class="info-math">
-        • <strong>متحفّظ:</strong> الطرف المنخفض للسوق ~2.4% سعري (ارتداد للمتوسط — كامل دورة تاسي).<br>
+        • <strong>متحفّظ:</strong> نمو سعري أقل من معيار السوق وتوزيعات مخفّضة.<br>
         • <strong>معتدل:</strong> معيار تاسي مُعدَّلاً بوزن <em>صغير ومسقوف</em> من أدائك الشخصي.<br>
         • <strong>متفائل:</strong> مسقوف بـ<strong>أعلى نافذة سعرية حدثت فعلاً</strong> في تاريخ تاسي على 10–20 سنة — محسوبة من البيانات لا مُرقّمة يدوياً.
       </div>
       <p><strong>لماذا وزن أدائك صغير؟</strong> أداؤك مشتقّ من XIRR على عيّنة قصيرة، وتذبذب تاسي السنوي ~32% يجعل الخطأ المعياري لعائد سنة واحدة ~32 نقطة مئوية — أي أن الرقم شبه كله ضجيج. نستخدم <strong>مُقدِّر انكماش</strong> (Bühlmann): وزنك = العمر ÷ (العمر + 41)، مسقوفاً عند 25%. أداؤك يبقى معروضاً كـ<strong>تشخيص</strong> (هل أنت أعلى أم أدنى من السوق) لا كتنبؤ.</p>
-      <p class="info-note">⚠️ الأعداد على الكروت (<strong>X من N نافذة</strong>) هي <strong>تكرارات لما حدث</strong>، لا احتمالات لما سيحدث: النوافذ متداخلة ومبنية على 21 ملاحظة سنوية فقط، فالعيّنة المستقلة ≈ واحدة ودقّة النسبة ±6 نقاط. والثلاثة كلها تفترض نمواً موجباً بينما <strong>${_tasiLossShareTxt()}</strong> — انظر شريحة «أسوأ من المتحفظ» لمعرفة أين ذهبت بقيّة النوافذ.</p>`
+      <p class="info-note">⚠️ الأعداد على الكروت (<strong>X من N نافذة</strong>) هي <strong>تكرارات لما حدث</strong>، لا احتمالات لما سيحدث: النوافذ متداخلة ومبنية على ${TASI_PRICE_YE.length} إغلاقاً سنوياً، والنوافذ تشترك في كثير من السنوات. والثلاثة كلها تفترض نمواً موجباً بينما <strong>${_tasiLossShareTxt()}</strong> — انظر شريحة «أسوأ من المتحفظ» لمعرفة أين ذهبت بقيّة النوافذ.</p>`
   },
   'forecast-inputs': {
     title: '⚙️ معطيات الإسقاط',
@@ -93,7 +100,7 @@ window.CARD_INFO = {
   'montecarlo': {
     title: '🎲 محاكاة مونتي كارلو — بالبساطة',
     body: `
-      <p>تخيّل إنك تقدر تعيش مستقبلك المالي <strong>10,000 مرة</strong>، كل مرة السوق يتصرّف بشكل مختلف. هذي الأداة تسوّي بالضبط كذا: تجرّب خطّتك 10,000 مرة بعوائد سنوية حقيقية من تاريخ تاسي (2004–2024، فيه سنوات ذهبية وسنوات انهيار).</p>
+      <p>تخيّل إنك تقدر تعيش مستقبلك المالي <strong>10,000 مرة</strong>، كل مرة السوق يتصرّف بشكل مختلف. هذي الأداة تسوّي بالضبط كذا: تجرّب خطّتك 10,000 مرة بعوائد سنوية حقيقية من تاريخ تاسي (${TASI_POOL_FROM_YEAR}–${TASI_POOL_TO_YEAR}، فيه سنوات ذهبية وسنوات انهيار).</p>
       <div class="info-math">
         • <strong>① نسبة بلوغ الهدف:</strong> من كل 100 مستقبل، كم واحد بلغ هدفك <em>في سنة التقاعد</em>؟<br>
         • <strong>② نسبة بقاء المحفظة:</strong> من كل 100 مستقبل، كم واحد <em>لم تنفد محفظته</em> حتى نهاية التقاعد؟ ← <strong>هذا هو المقياس التقاعدي الحقيقي</strong>.<br>
@@ -107,7 +114,7 @@ window.CARD_INFO = {
       </div>
       <p class="info-note">💡 <strong>ليش الأداة مهمة؟</strong> السيناريوهات العادية تفترض أن السوق يعطيك نفس العائد كل سنة — وهذا وهم. وانهيار السوق <strong>قرب تقاعدك</strong> أخطر من انهيار وأنت شاب (خطر تتابع العوائد). <strong>ولا يُختبَر هذا الخطر إلا إذا فعّلت «مرحلة السحب»</strong> — بدونها المحاكاة تتوقف عند التقاعد ولا تسحب ريالاً.</p>
       <p class="info-note">📐 <strong>نافذة البيانات تعبر كسراً هيكلياً:</strong> وعاء العوائد هنا يمتدّ
-      <strong>${TASI_POOL_FROM_YEAR}–2024</strong>، و<strong>${_BREAK_LBL}</strong> يحمل كسراً هيكلياً مؤكَّداً بـBai–Perron
+      <strong>${TASI_POOL_FROM_YEAR}–${TASI_POOL_TO_YEAR}</strong>، و<strong>${_BREAK_LBL}</strong> يحمل كسراً هيكلياً مؤكَّداً بـBai–Perron
       تنخفض بعده حساسية تاسي لأسعار النفط بوضوح وترتفع أهمية العوامل النقدية (Abid 2026).
       فأي <em>علاقة بنيوية</em> تُقدَّر عبر هذه النافذة متوسّطُ حالتين لا وصفُ واحدة.<br>
       <strong>ولماذا لا نقصّ التاريخ عند 2016 رغم ذلك:</strong> الكسر في علاقة تاسي بالنفط والمتغيّرات
@@ -116,7 +123,7 @@ window.CARD_INFO = {
       وهو عكس غرض المحاكاة. القاعدة هنا: <strong>يُعلَن الكسر ولا يُحذف التاريخ</strong>.</p>
       <p class="info-note">📉 <strong>خطر التوزيع مُنمذَج الآن (م.5):</strong> كانت المحاكاة تفترض توزيعك <em>مؤكَّداً إلى الأبد</em> وتُنمذج خطر السعر وحده — أي أنها تختبر كل شيء عدا الخطر الوحيد الذي يهدّد هدفك، ولهذا كانت «نسبة البقاء» تخرج ~99% شبه حتمية. الآن: التوزيع ينمو بـ<strong>2.76%</strong> (م.7) ويُقصّ في سنة هبوط السوق بجزء من نسبة الهبوط، ثم <strong>يتعافى نصف الفجوة كل سنة</strong> — لأن القصّ حدثٌ لا حالة دائمة.<br>
       <strong>ونسبة القصّ مُدخَل مُعلَن لا رقم مدسوس:</strong> فُحصت بيانات تداول لديك فوجدت ستّ أزواج سنوات صالحة فقط، إحداها برمز واحد، وخمسٌ منها في فترة تعافٍ (+44% في 2024) — عيّنة كهذه تجعل المحاكاة <em>أكثر تفاؤلاً</em> لا أصدق، فلم تُشتقّ منها (م.20).</p>
-      <p class="info-note">⚠️ <strong>ماذا يُحرّك الرقمين فعلاً:</strong> «نسبة البقاء» تكاد لا تتأثّر بخطر التوزيع (99.4% ← 99.0%) لأن السحب يُموَّل من <em>العائد الكلي</em> لا من التوزيع وحده. الأثر يظهر في <strong>الدخل</strong>: احتمال بلوغ 6,000 ر.س/شهر ينزل من 97.8% إلى 96.1% (معتدل) و93.5% (متشدّد)، ووسيط الدخل ينزل 7%–12%. وهدف م.4 يُقاس بالدخل لا ببقاء المحفظة.</p>
+      <p class="info-note">يقيس بلوغ الهدف قيمة المحفظة أو دخل التوزيعات عند التقاعد. وتقيس نسبة البقاء قدرة رصيد المحفظة على تمويل السحب حتى سنة النهاية.</p>
       <p class="info-note">🫧 <strong>تناقض مقصود ومُعلَن:</strong> سنة 2005 (+104%) مستبعدة من نوافذ بطاقة السيناريوهات لكنها داخل وعاء السحب هنا. الاستبعاد هناك يخصّ <em>نقاط الدخول</em> (البدء من قمة فقاعة يشوّه إحصاء النوافذ)، أما هنا فالسحب عشوائي داخل مسار طويل وحذف الصعود الحاد وحده يبتر ذيل التوزيع الأيمن.</p>`
   },
 };
@@ -186,7 +193,7 @@ function _monthsUntilInjectionStart() {
   const now = new Date();
   const months = (start.getFullYear() - now.getFullYear()) * 12
                + (start.getMonth() - now.getMonth());
-  return Math.max(0, months);
+  return Math.max(0, months - 1);
 }
 
 function buildDcaSchedule(periods, totalMonths) {
@@ -213,7 +220,7 @@ function updateDcaBar() {
     const summary = periods.map((p, i) =>
       `فترة ${i+1}: ${Number(p.amount).toLocaleString('ar-SA')} ر.س × ${p.years} سنة`
     ).join(' ← ');
-    el.innerHTML = `${summary} — إجمالي: <strong>${totalYears} سنة · ${Number(Math.round(totalAdded)).toLocaleString('ar-SA')} ر.س مُضاف</strong>`;
+    el.innerHTML = `${summary} — إجمالي الفترات المدخلة: <strong>${totalYears} سنة · ${Number(Math.round(totalAdded)).toLocaleString('ar-SA')} ر.س</strong>`;
   }
 }
 
@@ -278,11 +285,6 @@ function computeDataConfidence(cwMonths, calMonths, rawDivYears, holdingsCount) 
 }
 
 // ── معيار تاسي طويل المدى (نمو سعري فقط) ──────────────────────────────
-// مشتق من أداء مؤشر تاسي الفعلي 2005-2024 (المصدر: Saudi Exchange / Wikipedia):
-//   • CAGR سعري للفترة كاملة ≈ 1.95% (تشمل انهياري 2006 −52% و2008 −57%)
-//   • CAGR سعري 2010-2024 (تاسي الحديثة) ≈ 4.4%  ← نعتمده كمعيار السوق
-//   • توزيعات تاسي ~3.5% سنوياً
-const MARKET_CAP_BENCHMARK = 0.044;
 
 // ══════════════════════════════════════════════════════════════════════
 // وزن أداء المالك في المزج — مُقدِّر انكماش (shrinkage / Bühlmann credibility)
@@ -351,7 +353,7 @@ function _scenarioDesc(key, sc, occ, i) {
     return `الطرف المنخفض للسوق (ارتداد للمتوسط): نمو سعري ${cap} + توزيعات ${div} = ${tot} إجمالاً${percTxt}. ليس سيناريو خسارة.`;
   if (key === 'optimistic') {
     const bound = _scenarios[1] && Math.abs(sc.capRate - _scenarios[1].capRate) < 1e-9;
-    return `أفضل ما سجّله تاسي فعلاً على نوافذ 10–20 سنة: نمو سعري ${cap} + توزيعات ${div} = ${tot} إجمالاً${percTxt}. مسقوف بأعلى نافذة حقيقية — لا برقم متخيَّل.`
+    return `نمو سعري ${cap} + توزيعات ${div} = ${tot} إجمالاً${percTxt}. سقف النوافذ التاريخية يخص النمو السعري وحده.`
       + (bound ? ' ⚠️ لاحظ: نموّك الأساسي بلغ أو تجاوز أعلى نافذة في تاريخ تاسي، فلا مجال لسيناريو أعلى مُسنَد بالتاريخ.' : '');
   }
   return `الأساس معيار تاسي ${pct(MARKET_CAP_BENCHMARK)} مُعدَّلاً بوزن صغير من أدائك الشخصي: نمو سعري ${cap} + توزيعات ${div} = ${tot} إجمالاً${percTxt}.`;
@@ -370,7 +372,7 @@ function tasiLongRunCAGRs() {
   const out = [];
   for (const L of [10, 15, 20]) {
     for (let i = 0; i + L < TASI_PRICE_YE.length; i++) {
-      const startYear = 2004 + i;
+      const startYear = TASI_POOL_FROM_YEAR + i;
       if (TASI_BUBBLE_PEAK_YEARS.includes(startYear)) continue;   // تخطّي دخول الفقاعة
       out.push(Math.pow(TASI_PRICE_YE[i + L] / TASI_PRICE_YE[i], 1 / L) - 1);
     }
@@ -403,7 +405,7 @@ function tasiPercentileOf(rate) {
 //   below       = عدد النوافذ الأسوأ من المتحفظ (كان يُحسب ولا يُعرض)
 //   percentiles = الموقع المئيني لمعدّل كل سيناريو — يتحرك بسلاسة
 //   windows     = حجم العيّنة، precision = دقة النسبة الواحدة (100/N نقطة)
-// ⚠️ النوافذ متداخلة: 16 نافذة مبنية على 21 ملاحظة سنوية فقط، فعدد الملاحظات
+// ⚠️ النوافذ متداخلة: نوافذ مبنية على إغلاقات سنوية قليلة، فعدد الملاحظات
 //    المستقلة فعلياً ≈ 1–2. الرقم وصف لما حدث، لا احتمال لما سيحدث.
 // ══════════════════════════════════════════════════════════════════════
 function scenarioOccurrenceProbs() {
@@ -440,13 +442,8 @@ async function init() {
   if (!user) return;
   setActiveNav('nav-forecast');
   try {
-    const goalState = await loadUserSettingState(RET_GOAL_LS_KEY);
-    if (goalState.error) {
-      showToast(goalState.stale
-        ? '⚠️ هدف التقاعد من نسخة هذا الجهاز؛ تعذّرت المزامنة'
-        : '⚠️ تعذّر تحميل هدف التقاعد — ستظهر الفجوة صراحةً', 'warning');
-    }
     _hist = await loadHistoricalData();
+    document.getElementById('inp-goal-amount').value = String(GOAL_FIRE);
     renderHistSummary();
     buildScenarios();
     renderScenarioCards();
@@ -895,14 +892,11 @@ async function loadHistoricalData() {
         MARKET_CAP_BENCHMARK * (1 - perfWeight) + annCapGrowth * perfWeight
       ));
 
-  // ── هدف FIRE — cache محدّث remote-first في init قبل بناء السيناريوهات ──
-  let fireGoal = { monthly: 0, swr: 4, target_year: 0 };
-  try {
-    const scopedKey = userLsKey('retirement_goal_v1');
-    const raw = localStorage.getItem(scopedKey) || localStorage.getItem('retirement_goal_v1') || '{}';
-    const fg = JSON.parse(raw);
-    fireGoal = { monthly: +fg.monthly || 0, swr: +fg.swr || 4, target_year: +fg.target_year || 0 };
-  } catch(_) {}
+  const fireGoal = {
+    monthly: GOAL_MONTHLY_INCOME,
+    swr: GOAL_MONTHLY_INCOME * 12 / GOAL_FIRE * 100,
+    target_year: ACCUM_END_YEAR + 1,
+  };
 
   return {
     currentValue, costBasis, netCapital,
@@ -948,15 +942,8 @@ function applyFireGoal() {
   const goalInp = document.getElementById('inp-goal-amount');
   if (goalInp) { goalInp.value = Math.round(fireNumber); }
   setGoalType('portfolio_value');
-  // اضبط الأفق على سنة التقاعد
-  const horizonSel = document.getElementById('inp-horizon');
-  const yearsLeft  = fg.target_year - new Date().getFullYear();
-  if (horizonSel && yearsLeft > 0) {
-    // اختر أقرب خيار متاح
-    const opts = [...horizonSel.options].map(o => +o.value);
-    const best = opts.reduce((p, c) => Math.abs(c - yearsLeft) < Math.abs(p - yearsLeft) ? c : p);
-    horizonSel.value = best;
-  }
+  const yearsLeft = fg.target_year - new Date().getFullYear();
+  if (yearsLeft > 0) setForecastHorizon(yearsLeft);
   runForecast();
   showToast(`✓ تطبيق هدف FIRE: محفظة ${fmt(fireNumber)} (بقوة شراء اليوم) بحلول ${fg.target_year}`, 'success');
 }
@@ -966,16 +953,8 @@ function buildScenarios(divOverride) {
   // base = معيار تاسي مُعدَّلاً بوزن انكماش صغير من أدائك (blendedCapGrowth)
   const base = _hist.blendedCapGrowth;
   const div  = divOverride !== undefined ? divOverride : _hist.safeDivYield;
-  // المعايرة مُرساة على أداء تاسي الفعلي 2005-2024 (20 سنة):
-  //   • نمو سعري CAGR: ~1.95% (الفترة كاملة بأزماتها) — ~4.4% (2010-2024 الحديثة)
-  //   • توزيعات ~3.5%  • 30% من السنوات كانت خسارة (غير مُغطّاة هنا)
-  // المتحفّظ يُرسى على «الطرف المنخفض للسوق» (ارتداد للمتوسط) لا على أداء الفرد
-  // المرتفع — فمحفظة حقّقت 11% لن تكرّرها 35 سنة؛ الافتراض الحذر هو عودتها للسوق.
-  //   • متحفّظ   ≈ 2.4% سعري + توزيعات مخفّضة (≈5% إجمالي) — كامل-دورة تاسي
-  //   • متفائل  = مسقوف بـ`tasiWindowExtremes().max` — محسوب من البيانات لا
-  //     مُرقّماً هنا. (كان مكتوباً «≈11% إجمالي» والفعلي 6.25% سعري + التوزيع.)
-  // (أُزيل «الاستثنائي»: نمو سعري 9.5%+ على 10-20 سنة لم يحدث في تاريخ تاسي)
-  const MARKET_LOW = Math.max(0, MARKET_CAP_BENCHMARK - 0.02);   // ~2.4% — قاع تاسي طويل المدى الواقعي
+  // المتحفّظ يخفض معيار النمو السعري بنقطتين. محاكاة السوق تغطي الهبوط.
+  const MARKET_LOW = Math.max(0, MARKET_CAP_BENCHMARK - 0.02);
   // سقف المتفائل = أعلى نافذة سعرية فعلية في تاريخ تاسي (10/15/20 سنة)،
   // محسوبة من tasiLongRunCAGRs() لا مُرقّمة يدوياً. كان السقف 12% وهو ضِعف
   // أعلى نافذة حقيقية — رقم لم يحدث ولا مرة، فيُعشّم على غلط.
@@ -1000,7 +979,7 @@ function buildScenarios(divOverride) {
       divGrowth: DIV_G },
     { key:'optimistic',
       capRate: Math.max(base, Math.min(OPT_CAP, base + 0.025)),
-      divRate: Math.max(div,  Math.min(0.06,    div  + 0.010)),
+      divRate: div > 0 ? Math.max(div, Math.min(0.06, div + 0.010)) : 0,
       divGrowth: DIV_G * 1.5 },
   ];
 }
@@ -1121,7 +1100,7 @@ function projectScenario(scenario, params) {
       const yourCap      = startValue + cumulativeAdded;
       // ما أُعيد استثماره فعلاً = الموزَّع − المسحوب (يتغيّر بالمرحلة، م.63/64)
       const _reinvested  = cumulativeDividends - cumulativeWithdrawn;
-      const priceGrowth  = Math.max(0, value - yourCap - _reinvested);
+      const priceGrowth  = value - yourCap - _reinvested;
       snapshots.push({
         year:              m / 12,
         value,
@@ -1230,7 +1209,7 @@ function _tasiAnnualReturns() {
   for (let i = 1; i < TASI_PRICE_YE.length; i++) {
     out.push(TASI_PRICE_YE[i] / TASI_PRICE_YE[i - 1] - 1);
   }
-  return out;   // ~20 عائداً سنوياً 2004→2005 … 2023→2024
+  return out;
 }
 
 // إعادة مركزة التوزيع بحيث يساوي متوسطه الهندسي targetGeo (ضرب تناسبي يحفظ التقلّب)
@@ -1314,7 +1293,8 @@ function readWithdrawalConfig(retireCalYear) {
       && Math.abs((parseFloat(_swrEl.value) || 0) - _savedSwr) > 1e-9) {
     _swrEl.value = _savedSwr;          // بذر من هدفك ما لم تُعدّله بنفسك
   }
-  const rate    = (parseFloat(_swrEl?.value) || _savedSwr || 4) / 100;
+  const enteredRate = parseFloat(_swrEl?.value);
+  const rate = (Number.isFinite(enteredRate) && enteredRate >= 0 ? enteredRate : (_savedSwr || 4)) / 100;
   const monthly = parseFloat(document.getElementById('inp-withdraw-monthly')?.value) || 0;
   const inflate = document.getElementById('inp-withdraw-inflate')
     ? !!document.getElementById('inp-withdraw-inflate').checked : true;
@@ -1369,7 +1349,7 @@ function _mcDivHit(yearReturn, sensitivity) {
 
 function _simulateMcPath(returns, cfg) {
   const { startValue, lumpSum, horizonYears, schedule, divYield,
-          reinvest, inflationRate, wd, divRisk } = cfg;
+          reinvestByMonth, inflationRate, wd, divRisk } = cfg;
   let value = startValue + lumpSum;
   const gBase = (typeof DIV_GROWTH_WEIGHTED === 'number') ? DIV_GROWTH_WEIGHTED : 0.0276;
   // عائد **الاتجاه** على القيمة السوقية: ينمو التوزيع بـم.7 وينجرف مقابل السعر
@@ -1384,16 +1364,14 @@ function _simulateMcPath(returns, cfg) {
     const mDrift = Math.pow((1 + gBase) / (1 + rY), 1 / 12);
     // تعافٍ ثم قصّ السنة الجارية
     shortfall = Math.min(0.90, shortfall * (1 - MC_DIV_RECOVERY) + _mcDivHit(rY, divRisk));
-    const effYield = trendYield * (1 - shortfall);
     for (let m = 0; m < 12; m++) {
       value *= (1 + mCap);
       trendYield = Math.max(0, trendYield * mDrift);
       const div = value * ((trendYield * (1 - shortfall)) / 12);
-      if (reinvest) value += div;
+      value += div * reinvestByMonth[y * 12 + m];
       value += schedule[y * 12 + m] || 0;
       if (value < 0) value = 0;
     }
-    void effYield;
   }
   const atRetirement = value;
   const yieldAtRetirement = trendYield * (1 - shortfall);
@@ -1436,7 +1414,9 @@ function runMonteCarlo() {
   // مدخلات متطابقة مع الإسقاط الأساسي
   const startValue   = parseFloat(document.getElementById('inp-current-value').value) || _hist.currentValue || 0;
   const lumpSum      = parseFloat(document.getElementById('inp-lump-sum').value) || 0;
-  const horizonYears = parseInt(document.getElementById('inp-horizon').value) || 35;
+  const currentYear = new Date().getFullYear();
+  const retireCalYear = Math.max(currentYear, _hist.fireGoal.target_year);
+  const horizonYears = retireCalYear - currentYear;
   const reinvest     = document.getElementById('inp-reinvest').checked;
   const adjustInfl   = document.getElementById('inp-inflation').checked;
   const inflationRate = readInflationRate();
@@ -1452,9 +1432,9 @@ function runMonteCarlo() {
 
   // جدول DCA الشهري — يُطبَّق شهرياً (كان يُجمَّع سنوياً دفعة واحدة فينحاز
   // الوسيط −3% إلى −4.5% مقابل projectScenario الشهري)
-  const schedule = buildDcaSchedule(getDcaPeriods(), horizonYears * 12);
-
-  const retireCalYear = new Date().getFullYear() + horizonYears;
+  const plannedSchedule = buildDcaSchedule(getDcaPeriods(), horizonYears * 12);
+  const phase = buildPhaseSchedules(horizonYears * 12, reinvest, plannedSchedule);
+  const schedule = phase.dca;
   const wd = readWithdrawalConfig(retireCalYear);
 
   // توزيع العوائد المُعاد مركزته إلى نمو السيناريو المعتدل
@@ -1463,17 +1443,17 @@ function runMonteCarlo() {
 
   // بذرة محدَّدة من المدخلات نفسها → نفس المدخلات = نفس النتيجة بايتاً ببايت
   const seedStr = [
-    'mc-v4', N, MC_BLOCK_YEARS, startValue, lumpSum, horizonYears,
+    'mc-v5', N, MC_BLOCK_YEARS, startValue, lumpSum, retireCalYear, horizonYears,
     reinvest ? 1 : 0, adjustInfl ? 1 : 0, inflationRate.toFixed(6),
     goalAmount, _goalType, divYield.toFixed(8), divRisk.toFixed(4),
     _hist.blendedCapGrowth.toFixed(8),
-    schedule.join(','),
+    schedule.join(','), phase.reinvest.join(','),
     wd.enabled ? `w:${wd.years}:${wd.mode}:${wd.rate}:${wd.monthly}:${wd.inflate ? 1 : 0}` : 'w:0',
   ].join('|');
   const rnd = _mulberry32(_hashSeed(seedStr));
 
   const cfg = { startValue, lumpSum, horizonYears, schedule, divYield,
-                reinvest, inflationRate, wd, divRisk };
+                reinvestByMonth: phase.reinvest, inflationRate, wd, divRisk };
 
   const finals = [];        // القيمة عند التقاعد (بقوة شراء اليوم إن فُعِّل التضخم)
   const incomes = [];       // الدخل الشهري عند التقاعد (حقيقي)
@@ -1528,7 +1508,7 @@ function runMonteCarlo() {
   });
   if (statusEl) {
     statusEl.textContent = `${N.toLocaleString('ar-SA')} مسار · كتل ${MC_BLOCK_YEARS} سنوات`
-      + ` · عوائد تاسي ${TASI_POOL_FROM_YEAR}–2024${
+      + ` · عوائد تاسي ${TASI_POOL_FROM_YEAR}–${TASI_POOL_TO_YEAR}${
           spansStructuralBreak(TASI_POOL_FROM_YEAR).spans
             ? ` ⚠️ تعبر كسر ${STRUCTURAL_BREAK_YEAR}` : ''}`
       + ` · نمو توزيع ${(DIV_GROWTH_WEIGHTED * 100).toFixed(2)}% (م.7)`
@@ -1563,7 +1543,7 @@ function _renderMonteCarlo(r) {
   // ── مقدمة تشرح الفكرة ببساطة ──
   // مقدّمة مطويّة: البطاقة تعرض النتيجة، وشرحُ الطريقة خلف نقرة.
   const intro = foldHtml('وش سوّينا هنا؟', `🎲 <strong>وش سوّينا هنا؟</strong> شغّلنا "مستقبل محفظتك" <b>${r.N.toLocaleString('ar-SA')} مرة</b>، كل مرة بعوائد سوق مختلفة
-      سحبناها من تاريخ تاسي الحقيقي (2004–2024) — فيه سنوات ممتازة وسنوات انهيار. ليش؟ لأن السوق
+      سحبناها من تاريخ تاسي الحقيقي (${TASI_POOL_FROM_YEAR}–${TASI_POOL_TO_YEAR}) — فيه سنوات ممتازة وسنوات انهيار. ليش؟ لأن السوق
       <b>ما يعطي نفس العائد كل سنة</b>؛ أحياناً يطلع وأحياناً ينزل، والترتيب نفسه يفرق. فالنتيجة مو رقم
       واحد مضمون، بل <b>نطاق احتمالات</b>: من أسوأ حظ إلى أحسن حظ.
       <br>🔒 <b>الأرقام ثابتة:</b> المحاكاة مبذورة من مدخلاتك، فتشغيلها مرتين بنفس المدخلات يعطي النتيجة نفسها بالضبط.
@@ -1633,7 +1613,7 @@ function _renderMonteCarlo(r) {
       ? 'المفتاح مُطفأ.'
       : w.noAmount
         ? 'اخترتَ وضع «المبلغ الشهري المستهدف» لكن الحقل فارغ — أدخل مبلغاً أو بدّل لوضع النسبة.'
-        : `سنة نهاية السحب (${w.endYear}) ليست بعد سنة التقاعد (${r.retireCalYear}) — مدّد سنة النهاية أو قصّر الأفق.`;
+        : `سنة نهاية السحب (${w.endYear}) ليست بعد سنة التقاعد (${r.retireCalYear}) — مدّد سنة النهاية.`;
     survivalBlock = `
       <div class="note" data-state="warn" style="margin-bottom:14px">
         <span class="ic">🏁</span>
@@ -1766,6 +1746,19 @@ function _snapshotContext() {
 // مُدداً محدّدة («سنة، 5، 20») لا خيارات مُعدّة.
 const PLAN_H_MIN = 1, PLAN_H_MAX = 45;
 
+function setForecastHorizon(years) {
+  const select = document.getElementById('inp-horizon');
+  if (!select || !Number.isInteger(years) || years < PLAN_H_MIN || years > PLAN_H_MAX) return;
+  if (![...select.options].some(option => Number(option.value) === years)) {
+    const option = document.createElement('option');
+    option.value = String(years);
+    option.textContent = years + ' سنة';
+    select.appendChild(option);
+  }
+  select.value = String(years);
+  syncPlanHorizonFromGlobal();
+}
+
 function planHorizonYears() {
   const el = document.getElementById('plan-horizon');
   const v  = el ? parseInt(el.value, 10) : NaN;
@@ -1815,7 +1808,7 @@ function _readPlanInputs() {
 function _projectConstant(pmt, inp, scenario, withInflation) {
   return projectScenario(scenario, {
     startValue: inp.startValue,
-    dcaSchedule: new Array(inp.horizonYears * 12).fill(pmt),
+    dcaSchedule: buildDcaSchedule([{ amount: pmt, years: inp.horizonYears }], inp.horizonYears * 12),
     lumpSum: inp.lumpSum,
     horizonYears: inp.horizonYears,
     reinvestDividends: inp.reinvest,
@@ -1831,13 +1824,11 @@ function computeContributionPlan() {
 
   // ابنِ السيناريوهات بعائد الأرباح الصحيح (يدوي أو من البيانات)
   const divOverride = parseFloat(document.getElementById('inp-div-yield').value);
-  buildScenarios((!isNaN(divOverride) && divOverride > 0) ? divOverride / 100 : _hist.safeDivYield);
+  buildScenarios((Number.isFinite(divOverride) && divOverride >= 0) ? divOverride / 100 : _hist.safeDivYield);
   const scenario = _scenarios.find(s => s.key === inp.scenarioKey) || _scenarios[1];
 
   const years = inp.horizonYears;
   // موحّد على ÷12 (نفس دلالة projectScenario ومونتي كارلو)
-  const monthlyDivRate = scenario.divRate / 12;
-
   // الهدف الاسمي المستقبلي (نرفع هدف اليوم لقوّته الاسمية عند تفعيل التضخم)
   const inflMul = inp.adjustInflation ? Math.pow(1 + inp.inflationRate, years) : 1;
 
@@ -1884,7 +1875,7 @@ function computeContributionPlan() {
     alreadyReached, impossible, targetFinalValue,
     finalValue: finalSnap.value,
     finalIncome: finalSnap.monthlyIncome,
-    totalContributed: (alreadyReached ? 0 : Math.max(0, requiredPMT)) * years * 12 + inp.lumpSum,
+    totalContributed: finalSnap.cumAdded,
     // ── مادة اللقطة المجمّدة (لا تدخل في أي حساب — تُحفظ فقط) ──
     path:           _compressPath(snaps),
     scenariosUsed:  _scenarios.map(s => ({ key: s.key, capRate: s.capRate, divRate: s.divRate })),
@@ -2259,12 +2250,7 @@ function recalcPlanWithToday(id) {
   if (dyInp) dyInp.value = '';                       // «بيانات اليوم» = العائد التلقائي الفعلي
   document.getElementById('plan-scenario').value = i.scenarioKey || 'base';
   setGoalType(i.goalType || 'portfolio_value');
-  const hSel = document.getElementById('inp-horizon');
-  if (hSel) {
-    const opts = [...hSel.options].map(o => +o.value);
-    hSel.value = opts.reduce((pp, c) => Math.abs(c - i.horizonYears) < Math.abs(pp - i.horizonYears) ? c : pp);
-  }
-  // الأفق العام محصور بخيارات القائمة فيُقرَّب؛ أفق الخطة حرّ فيأخذ القيمة الأصلية كما حُفظت
+  setForecastHorizon(Number(i.horizonYears));
   setPlanHorizon(i.horizonYears);
 
   runForecast();
@@ -2351,13 +2337,7 @@ function loadForecastPlanIntoInputs(id) {
   if (i.inflationRate) document.getElementById('inp-inflation-rate').value = (i.inflationRate * 100).toFixed(1);
   document.getElementById('plan-scenario').value = i.scenarioKey || 'base';
   setGoalType(i.goalType || 'portfolio_value');
-  // أقرب أفق متاح
-  const hSel = document.getElementById('inp-horizon');
-  if (hSel) {
-    const opts = [...hSel.options].map(o => +o.value);
-    hSel.value = opts.reduce((pp, c) => Math.abs(c - i.horizonYears) < Math.abs(pp - i.horizonYears) ? c : pp);
-  }
-  // الأفق العام محصور بخيارات القائمة فيُقرَّب؛ أفق الخطة حرّ فيأخذ القيمة الأصلية كما حُفظت
+  setForecastHorizon(Number(i.horizonYears));
   setPlanHorizon(i.horizonYears);
   runForecast();
   computeContributionPlan();
@@ -2742,7 +2722,7 @@ function renderTadawulDivGrowth(h) {
     + `<div style="margin-top:8px;line-height:1.9">${list}</div>`
     + (verdict ? `<div style="margin-top:8px">${verdict}</div>` : '')
     + `<div style="margin-top:8px;font-size:.78rem" class="text-muted">`
-    + `الإسقاط يفترض <strong>عائد توزيع ثابتاً</strong>، أي أن توزيعاتك تنمو بنمو `
+    + `الإسقاط ينمّي التوزيع للسهم بمعدل الخطة، لذلك يتغيّر العائد على القيمة السوقية مع حركة السعر.`
     + `رأس المال لا بسياسة الشركات. هذه البطاقة تقيس الافتراض ولا تغيّره — `
     + `الرقم المُستخدَم في الحساب يبقى كما هو (م.23).`
     + (uncovered.length
@@ -2767,34 +2747,6 @@ function renderConstitutionMilestones(h) {
       <b class="num">${fmt(now)} <span class="text-muted" style="font-weight:400">من ${fmt(target)}
       (${pctOf(now, target).toFixed(0)}%)</span></b></div>`;
 
-  // ══════════════════════════════════════════════════════════════════
-  // رقمٌ واحد لهدفك، لا رقمان في صفحة واحدة
-  // ------------------------------------------------------------------
-  // بطاقة FIRE أعلى الصفحة تحسب من هدفك المحفوظ في لوحة التحكم
-  // (retirement_goal_v1)، وهذه البطاقة تعرض رقم الدستور (م.4 و7).
-  // إن اختلفا رأى المالك رقمين متعارضين في شاشة واحدة — وهو بالضبط ما
-  // يفسد الثقة بكل الأرقام. فالاختلاف **يُعلَن** ولا يُترك يُخمَّن.
-  //
-  // ولا يُعرض «هدف FIRE» هنا: بطاقة FIRE تحسبه من نسبة السحب التي
-  // اخترتَها، وتكراره برقم ثابت يُنتج رقمين لمفهوم واحد.
-  // ══════════════════════════════════════════════════════════════════
-  const fg = h.fireGoal || {};
-  const mismatch = fg.monthly > 0 && Math.abs(fg.monthly - GOAL_MONTHLY_INCOME) > 1;
-  // رقم FIRE المحفوظ مقابل رقم الدستور (م.7 = 1.8 مليون عند سحب 4%)
-  const savedFire = fg.monthly > 0 && fg.swr > 0 ? (fg.monthly * 12) / (fg.swr / 100) : null;
-  const fireGap   = savedFire != null && Math.abs(savedFire - GOAL_FIRE) > 1000;
-  const conflictNote = (mismatch || fireGap)
-    ? `<div style="margin-top:6px;color:var(--st-warn);font-size:.76rem">⚠️ <b>رقمان لهدفك:</b>`
-      + (mismatch
-          ? ` الدخل الشهري المحفوظ في لوحة التحكم <b class="num">${fmt(fg.monthly)}</b>،
-              والدستور (م.4) يقول <b class="num">${fmt(GOAL_MONTHLY_INCOME)}</b>.` : '')
-      + (fireGap
-          ? ` ورقم FIRE المحسوب من إعداداتك <b class="num">${fmt(savedFire)}</b>،
-              والدستور (م.7) يقول <b class="num">${fmt(GOAL_FIRE)}</b>.` : '')
-      + ` بطاقة «هدف التقاعد» أعلاه تحسب بالأول وهذه البطاقة بالثاني —
-          وحّدهما من لوحة التحكم كي لا تقرأ رقمين لشيء واحد.</div>`
-    : '';
-
   el.innerHTML = noteHtml('📜',
     `<strong>معالم الدستور — أين أنت منها اليوم</strong>
      <div class="kvs" style="margin-top:6px">
@@ -2805,7 +2757,7 @@ function renderConstitutionMilestones(h) {
        <div class="kv"><span>المرحلة الحالية <span class="text-muted" style="font-size:.7rem">م.1</span></span>
          <b>${esc(phase.label)} — حتى ${phase.key === 'accumulation' ? ACCUM_END_YEAR
               : phase.key === 'transition' ? TRANSITION_END_YEAR : HORIZON_YEAR}</b></div>
-     </div>${conflictNote}
+     </div>
      <div class="text-muted" style="font-size:.74rem;margin-top:4px">عرضٌ لا حكم: لا يُخصم شيء ولا تُصدر إشارة (م.9).</div>`,
     '');
 }
@@ -2897,7 +2849,7 @@ function renderHistSummary() {
   // كان يقارن **نموّك السعري** (XIRR بعد استبعاد توزيعاتك) بمتوسط تاسي طويل
   // المدى، ويطبع الفارق بوسم أحمر. والمقارنة نفسها مُستنبَطة من طرفيها:
   //   • الطرف الأول مشتقّ من عيّنة قصيرة خطؤها المعياري عشرات النقاط.
-  //   • الطرف الثاني ثابت تاريخي (~4.4%) لا يخصّ فترتك أنت.
+  //   • الطرف الثاني معدل تاسي التاريخي للفترة المرجعية.
   // فحاصلها ليس حكماً على أدائك، لكنه يُقرأ كذلك — وبالأحمر.
   //
   // قاعدة المالك: **ما لسنا واثقين منه 100% لا يُعرض.** الرقم المستنبَط يُحذف
@@ -2912,11 +2864,9 @@ function renderHistSummary() {
   const cvInp = document.getElementById('inp-current-value');
   if (cvInp && !+cvInp.value) cvInp.value = Math.round(h.currentValue);
 
-  // تهيئة أول فترة DCA بمتوسط الإضافة التاريخية إذا لم يكن هناك فترات.
-  // مستخدم بلا سجل إيداعات يبدأ من 0 (لا نزرع ضخاً افتراضياً لم يُقرّه —
-  // 8000×5 سنوات = 480 ألف ر.س تُضخّم الإسقاط زوراً) والـ placeholder يقترح مثالاً.
+  // الضخ المقرّر هو الافتراضي. متوسط الإيداعات السابقة معلومة تاريخية.
   if (document.querySelectorAll('.dca-period-row').length === 0) {
-    addDcaPeriod(h.avgMonthlyDeposit > 0 ? Math.round(h.avgMonthlyDeposit) : 0, 5);
+    addDcaPeriod(MONTHLY_INJECTION, 5);
   }
 
   const dyBadge = document.getElementById('div-yield-auto');
@@ -2972,14 +2922,14 @@ function renderFireBanner(h) {
       border-radius:10px;padding:12px 16px;margin-bottom:4px;
     ">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
-        <span style="font-weight:700;font-size:.88rem">🎯 هدف التقاعد ${fg.target_year} — ربط تلقائي من إعداداتك</span>
+        <span style="font-weight:700;font-size:.88rem">🎯 هدف التقاعد ${fg.target_year} — حسب خطة التقاعد</span>
         <span style="font-size:.75rem;color:var(--text-muted)">${yearsLeft} سنة متبقية</span>
         <button class="btn btn-secondary btn-sm" style="font-size:.72rem;margin-right:auto"
           onclick="applyFireGoal()">تطبيق على الإسقاط ↻</button>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:16px;font-size:.8rem;margin-bottom:10px">
         <div><span style="color:var(--text-muted)">الدخل الشهري المستهدف</span><br><strong>${fmt(fg.monthly)}</strong></div>
-        <div><span style="color:var(--text-muted)">نسبة السحب الآمن</span><br><strong>${fg.swr}%</strong></div>
+        <div><span style="color:var(--text-muted)">نسبة السحب المفترضة</span><br><strong>${fg.swr}%</strong></div>
         <div>
           <span style="color:var(--text-muted)">المحفظة المطلوبة (اليوم)</span><br>
           <strong>${fmt(fireNumber)}</strong>
@@ -3174,7 +3124,7 @@ function renderScenarioCards() {
       <div class="sc-rates">
         <div class="sc-rate-row"><span class="label">نمو رأس المال/سنة</span><span class="val" style="color:${m.color}">${pct(sc.capRate)}</span></div>
         <div class="sc-rate-row"><span class="label">عائد الأرباح/سنة</span><span class="val" style="color:${m.color}">${pct(sc.divRate)}</span></div>
-        <div class="sc-rate-row"><span class="label">إجمالي العائد/سنة</span><span class="val" style="color:${m.color}" title="العائد الفعّال كما يركّبه المحرّك: (1+نمو) × (1+توزيع/12)^12 − 1 — لا جمعاً بسيطاً">${pct(effectiveTotalRate(sc.capRate, sc.divRate))}</span></div>
+        <div class="sc-rate-row"><span class="label">إجمالي العائد بالعائد التوزيعي الابتدائي</span><span class="val" style="color:${m.color}" title="عائد سنوي تقريبي بإعادة الاستثمار عند عائد التوزيع الابتدائي؛ الإسقاط يغيّر عائد التوزيع بمرور الوقت">${pct(effectiveTotalRate(sc.capRate, sc.divRate))}</span></div>
       </div>
     </div>`;
   }).join('');
@@ -3189,7 +3139,7 @@ function renderScenarioCards() {
       <div class="note" style="margin-bottom:10px">
         <span class="ic">📏</span>
         <div><b>حجم العيّنة — اقرأ هذا قبل الأرقام.</b> الأعداد أعلاه من <b>${occ.windows} نافذة متداخلة</b> (10 و15 و20 سنة)
-        مبنية على <b>21 ملاحظة سنوية فقط</b> (2004–2024). النوافذ تتقاطع فيما بينها، فعدد الملاحظات المستقلة فعلياً
+        مبنية على <b>${TASI_PRICE_YE.length} إغلاقاً سنوياً</b> (${TASI_POOL_FROM_YEAR}–${TASI_POOL_TO_YEAR}). النوافذ تتقاطع فيما بينها، فعدد الملاحظات المستقلة فعلياً
         <b>قريب من واحدة</b>. دقّة النسبة الواحدة ≈ <b>±${occ.precision} نقطة مئوية</b> — لذلك نعرض <b>عدداً خاماً</b>
         لا نسبة «من 10» توهم بدقة أعلى. هذه <b>تكرارات لما حدث</b>، وليست احتمالات لما سيحدث.</div>
       </div>
@@ -3706,7 +3656,7 @@ function renderScenarioDetail(horizonYears) {
   const items = [
     { val: pct(sc.capRate),                      lbl: 'نمو رأس المال / سنة' },
     { val: pct(sc.divRate),                      lbl: 'عائد الأرباح / سنة' },
-    { val: pct(effectiveTotalRate(sc.capRate, sc.divRate)), lbl: 'إجمالي العائد / سنة (فعّال)' },
+    { val: pct(effectiveTotalRate(sc.capRate, sc.divRate)), lbl: 'إجمالي العائد بالعائد التوزيعي الابتدائي' },
     { val: y5  ? fmt(y5.value)                  : '—', lbl: 'القيمة بعد 5 سنوات' },
     { val: y5  ? fmt(y5.monthlyIncome)          : '—', lbl: 'دخل شهري (5 سنوات)' },
     { val: y10 ? fmt(y10.value)                 : '—', lbl: 'القيمة بعد 10 سنوات' },
