@@ -592,6 +592,12 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
   `, c);
   c.renderDividendQuality();
   const taleem = byId('div-quality-body')._html;
+  t('النافذة غير المكتملة لا تصدر حكم تراجع', taleem.includes('غير كافٍ للحكم') && !taleem.includes('انخفاض مسجّل للسهم'));
+  vm.runInContext("holdings = [{ ticker:'4333', shares:100, name:'تعليم ريت' }]", c);
+  const projection = c._projectedAnnualIncome().breakdown.find(row => row.ticker === '4333');
+  t('الدخل المتوقع يتجاهل الدفعة المستقبلية حتى عند تحديد آخر دفعة', projection?.lastDivAmt === 129.78);
+  vm.runInContext('txBuyRows = []; _invalidateSharesCache()', c);
+  t('الدخل المتوقع لا يستنتج توزيع السهم من عدد الأسهم الحالي', c._projectedAnnualIncome().breakdown.length === 0);
   t('السجل غير المكتمل لا يساوي درجة صفر', /بانتظار نافذة مكتملة/.test(taleem) && !/width:null%/.test(taleem));
   t('تعليم ريت يعرض ثلاث دفعات فعلية ويتجاهل المستقبل', /آخر 12 شهرًا: 3 دفعة/.test(taleem) && taleem.includes('382.13'));
   t('آخر توزيع يعرض آخر دفعة منفردة', /<td class="num">129.78/.test(taleem));

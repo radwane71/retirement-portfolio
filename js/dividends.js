@@ -226,13 +226,14 @@ function _projectedAnnualIncome() {
   const breakdown = [];
   let total = 0;
 
+  const paid = _paidDividendRows();
   const heldTickers = new Set(holdings.map(h => h.ticker));
   heldTickers.forEach(ticker => {
     const holding = holdings.find(h => h.ticker === ticker);
     if (!holding || +holding.shares <= 0) return;
 
     // نقبل السجلات سواء كان date موجوداً أم لا (نبني التاريخ من year+month)
-    const tickerDivs = dividends
+    const tickerDivs = paid
       .filter(d => d.ticker === ticker)
       .sort((a, b) => _divSortDate(a).localeCompare(_divSortDate(b)));
 
@@ -274,7 +275,7 @@ function _projectedAnnualIncome() {
     // عشر شهراً يعطي الرقم نفسه في كل الحالات بلا فروع اتجاه.
     // احتياطي للموزّع السنوي الذي دفعته الأخيرة تجاوزت 12 شهراً ولمّا يُعدّ منقطعاً:
     // مجموع آخر دورة كاملة (آخر freq دفعة).
-    let dps, lastDivDate, sharesAtRefDiv, usedFallback = false, dpsTrend = 'ttm';
+    let dps, lastDivDate, sharesAtRefDiv, dpsTrend = 'ttm';
     if (dpsSeries.length) {
       // AUDIT-FIX (2026-08-18): النافذة كانت مفتوحة من الأعلى فيدخلها التوزيع
       // المُعلَن المسجَّل بتاريخ صرف قادم قبل استلامه (نفس الإصلاح في dashboard.js).
@@ -292,38 +293,7 @@ function _projectedAnnualIncome() {
       lastDivDate    = lastValidDate;
       sharesAtRefDiv = lastValidShares;
     } else {
-      // fallback: اشترى السهم بعد كل التوزيعات المسجّلة — نقدّر من التوزيعات
-      // المسجّلة ÷ الأسهم الحالية (H-9: لا الإجمالي الكلي الذي يضخّم DPS)
-      // AUDIT-FIX: قسمة «مجموع آخر سنة ÷ freq» تفترض السنة مكتملة — سنة جزئية
-      // (السنة الجارية بدفعتين من 4 مثلاً) كانت تُقسم على freq كاملة فينخفض DPS.
-      // الحل: آخر سنة مكتملة (< السنة الجارية) إن وُجدت؛ وإلا نُسنّي الدفعات
-      // الجزئية بعددها الفعلي: DPS للفترة = المجموع ÷ الأسهم ÷ عدد الدفعات.
-      const lastDiv  = tickerDivs[tickerDivs.length - 1];
-      lastDivDate    = _divSortDate(lastDiv);
-      const curYear  = new Date().getFullYear();
-      const yearOf   = d => +d.year || new Date(_divSortDate(d)).getFullYear();
-      const completeYears = tickerDivs.map(yearOf).filter(y => y < curYear);
-      if (completeYears.length) {
-        const lastFullYear  = Math.max(...completeYears);
-        const fullYearTotal = tickerDivs
-          .filter(d => yearOf(d) === lastFullYear)
-          .reduce((s, d) => s + +d.amount, 0);
-        // مجموع سنة مكتملة ÷ الدورية = DPS لكل فترة (يُسنّى لاحقاً بالضرب بـ freq)
-        dps = fullYearTotal > 0
-          ? fullYearTotal / +holding.shares / freq
-          : +lastDiv.amount / +holding.shares;
-      } else {
-        // لا توجد سنة مكتملة — دفعات السنة الجارية الجزئية تُسنّى بعددها الفعلي
-        const lastYear     = Math.max(...tickerDivs.map(yearOf));
-        const partialDivs  = tickerDivs.filter(d => yearOf(d) === lastYear);
-        const partialTotal = partialDivs.reduce((s, d) => s + +d.amount, 0);
-        dps = partialTotal > 0 && partialDivs.length
-          ? partialTotal / +holding.shares / partialDivs.length
-          : +lastDiv.amount / +holding.shares;
-      }
-      sharesAtRefDiv = +holding.shares;
-      lastValidAmt   = +lastDiv.amount;
-      usedFallback   = true;
+      return; // لا يمكن استنتاج توزيع السهم من مبلغ بلا عدد أسهم تاريخي.
     }
 
     const currentShares = +holding.shares;
@@ -347,7 +317,7 @@ function _projectedAnnualIncome() {
       ticker, name: holding.name || ticker,
       dps, freq, freqLabel, currentShares,
       lastDivDate, lastDivAmt: lastValidAmt,
-      sharesAtLastDiv: sharesAtRefDiv, projected, usedFallback, dpsTrend,
+      sharesAtLastDiv: sharesAtRefDiv, projected, usedFallback: false, dpsTrend,
       isStale, daysSinceDiv,
     });
   });
@@ -770,10 +740,16 @@ function renderSummaries(maps, fwd) {
 }
 
 // ── اليمين: الإجمالي السنوي ───────────────────────────────────
+function _paidDividendRows() {
+  const now = new Date();
+  return dividends.filter(d => Number.isFinite(+d.amount) && +d.amount > 0 && dividendFlowDate(d, now));
+}
+
 function renderYearlySummary({ yearPortfolio }, fwdPrecomputed) {
+  const paid = _paidDividendRows();
   const yearMap = {};
-  dividends.forEach(d => {
-    yearMap[d.year] = (yearMap[d.year] || 0) + +d.amount;
+  paid.forEach(d => {
+    yearMap[_divPeriodKey(d).slice(0, 4)] = (yearMap[_divPeriodKey(d).slice(0, 4)] || 0) + +d.amount;
   });
   const years = Object.keys(yearMap).sort((a, b) => b - a);
 
@@ -804,7 +780,7 @@ function renderYearlySummary({ yearPortfolio }, fwdPrecomputed) {
       <th>السنة</th>
       <th title="رأس المال المنشغل = مشتريات تراكمية − مبيعات تراكمية&#10;السنة الجارية: حتى اليوم | السنوات المنتهية: 31 ديسمبر">رأس المال المنشغل</th>
       <th>الأرباح المستلمة</th>
-      <th title="سنوات منتهية: أرباح فعلية ÷ رأس المال أول السنة&#10;السنة الجارية: عائد فعلي جزئي حتى الآن">العائد الفعلي %</th>
+      <th title="أرباح مستلمة ÷ متوسط تقريبي لرأس المال عند طرفي الفترة&#10;السنة الجارية: عائد فعلي جزئي حتى الآن">العائد الفعلي %</th>
     </tr></thead>
     <tbody>${years.map(y => {
       const isCurrentYear = +y === currentYear;
@@ -845,7 +821,7 @@ function renderYearlySummary({ yearPortfolio }, fwdPrecomputed) {
           yieldCls = pct >= 5 ? 'text-success' : pct >= 3 ? 'text-accent' : 'text-muted';
           tooltip  = 'السنة الجارية ' + currentYear + ' — يوم ' + daysElapsed + ' من ' + daysInYear + '\n' +
                      'أرباح مستلمة حتى الآن: ' + formatSAR(yearMap[y]) + '\n' +
-                     'رأس المال أول يناير ' + currentYear + ': ' + formatSAR(denominator) + '\n' +
+                     'رأس المال المرجعي للفترة ' + currentYear + ': ' + formatSAR(denominator) + '\n' +
                      '─────────────────────────────\n' +
                      'العائد الفعلي حتى الآن (جزئي): ' + pct.toFixed(2) + '%\n' +
                      'للتقدير السنوي الكامل راجع مؤشر TTM في الأعلى';
@@ -855,7 +831,7 @@ function renderYearlySummary({ yearPortfolio }, fwdPrecomputed) {
           yieldStr = pct.toFixed(2) + '%';
           yieldCls = pct >= 5 ? 'text-success' : pct >= 3 ? 'text-accent' : 'text-muted';
           tooltip  = 'أرباح ' + y + ' (فعلية): ' + formatSAR(yearMap[y]) + '\n' +
-                     'رأس المال أول يناير ' + y + ': ' + formatSAR(denominator) + '\n' +
+                     'رأس المال المرجعي للفترة ' + y + ': ' + formatSAR(denominator) + '\n' +
                      (beginPort > 0 ? '' : '(أول سنة في السجل — استُخدم نهاية السنة)\n') +
                      '─────────────────────────────\n' +
                      'العائد: ' + pct.toFixed(2) + '%';
@@ -919,22 +895,23 @@ function renderYearlySummary({ yearPortfolio }, fwdPrecomputed) {
 
 // ── اليسار: لكل سهم مع فلتر السنة ───────────────────────────
 function renderHoldingSummary({ tickerYearCost, tickerYearPortfolio }, fwdPrecomputed) {
+  const paid = _paidDividendRows();
   // جمع الأرباح لكل سهم لكل سنة
   const holdMap = {};
-  dividends.forEach(d => {
+  paid.forEach(d => {
     if (!holdMap[d.ticker]) holdMap[d.ticker] = { name: d.name, total: 0, byYear: {} };
     holdMap[d.ticker].total += +d.amount;
-    const yr = String(d.year);
+    const yr = _divPeriodKey(d).slice(0, 4);
     holdMap[d.ticker].byYear[yr] = (holdMap[d.ticker].byYear[yr] || 0) + +d.amount;
   });
 
   // السنوات المتاحة (من الأرباح أو المعاملات، مدمجة)
-  const divYears  = [...new Set(dividends.map(d => String(d.year)))];
+  const divYears  = [...new Set(paid.map(d => _divPeriodKey(d).slice(0, 4)))];
   const txYears   = [...new Set([...txBuyRows, ...txSellRows].map(tx => String((parseDateLocal(tx.date) || new Date(tx.date)).getFullYear())))];
   const allYears  = [...new Set([...divYears, ...txYears])].sort((a, b) => b - a);
 
   const tickers    = Object.keys(holdMap).sort((a, b) => holdMap[b].total - holdMap[a].total);
-  const grandTotal = dividends.reduce((s, d) => s + +d.amount, 0);
+  const grandTotal = paid.reduce((s, d) => s + +d.amount, 0);
 
   const hEl = document.getElementById('holding-summary');
   if (!tickers.length) {
@@ -978,7 +955,7 @@ function renderHoldingSummary({ tickerYearCost, tickerYearPortfolio }, fwdPrecom
   // إجماليات الصف السفلي
   const yearDivTotal = selectedYear === 'all'
     ? grandTotal
-    : dividends.filter(d => String(d.year) === selectedYear).reduce((s,d) => s + +d.amount, 0);
+    : paid.filter(d => _divPeriodKey(d).slice(0, 4) === selectedYear).reduce((s,d) => s + +d.amount, 0);
 
   const yearLabel = selectedYear === 'all' ? 'الكل' : selectedYear;
 
@@ -988,7 +965,7 @@ function renderHoldingSummary({ tickerYearCost, tickerYearPortfolio }, fwdPrecom
   tickers.forEach(ticker => {
     // AUDIT-FIX: a.date?.localeCompare(b.date) يرجع undefined عند غياب date —
     // نستخدم _divSortDate (يبني التاريخ من year/month عند الغياب) كمقارن صالح.
-    const tickerDivs = dividends.filter(d => d.ticker === ticker)
+    const tickerDivs = paid.filter(d => d.ticker === ticker)
       .sort((a, b) => _divSortDate(a).localeCompare(_divSortDate(b)));
     const firstDate   = tickerDivs[0] ? parseDateLocal(_divSortDate(tickerDivs[0])) : null;
     const daysSince   = firstDate ? Math.floor((today - firstDate) / 86400000) : 0;
@@ -1267,8 +1244,9 @@ function renderIncomeChart() {
 const STACKED_COLORS = ['#14b8a6','#3fb950','#58a6ff','#f0b429','#f85149','#bc8cff','#ff7b72','#39d353','#79c0ff','#ffa657','#d2a8ff','#56d364'];
 
 function renderYearChart(canvas) {
+  const paid = _paidDividendRows();
   const yearMap = {};
-  dividends.forEach(d => { yearMap[String(d.year)] = (yearMap[String(d.year)] || 0) + +d.amount; });
+  paid.forEach(d => { yearMap[_divPeriodKey(d).slice(0, 4)] = (yearMap[_divPeriodKey(d).slice(0, 4)] || 0) + +d.amount; });
   const years  = Object.keys(yearMap).sort((a,b) => +a - +b);
   const values = years.map(y => yearMap[y]);
   const total  = values.reduce((s,v) => s+v, 0);
@@ -1276,9 +1254,9 @@ function renderYearChart(canvas) {
   document.getElementById('chart-total-label').textContent = 'إجمالي كل السنوات: ~' + total.toFixed(2) + ' ر.س';
 
   if (incomeMode === 'stacked') {
-    const tickers = [...new Set(dividends.map(d => d.ticker))].sort();
+    const tickers = [...new Set(paid.map(d => d.ticker))].sort();
     const datasets = tickers.map((t, i) => {
-      const data = years.map(y => dividends.filter(d => d.ticker === t && String(d.year) === y).reduce((s,d) => s + +d.amount, 0));
+      const data = years.map(y => paid.filter(d => d.ticker === t && _divPeriodKey(d).slice(0, 4) === y).reduce((s,d) => s + +d.amount, 0));
       const c = STACKED_COLORS[i % STACKED_COLORS.length];
       return { label: t, data, backgroundColor: c + 'cc', borderColor: c, borderWidth: 1, borderRadius: 2 };
     });
@@ -1289,6 +1267,7 @@ function renderYearChart(canvas) {
 }
 
 function renderMonthChart(canvas) {
+  const paid = _paidDividendRows();
   const now = new Date();
   const labels = [];
   const periodKeys = [];
@@ -1299,22 +1278,22 @@ function renderMonthChart(canvas) {
   }
 
   if (incomeMode === 'stacked') {
-    const tickers = [...new Set(dividends.map(d => d.ticker))].sort();
+    const tickers = [...new Set(paid.map(d => d.ticker))].sort();
     const datasets = tickers.map((t, i) => {
       const data = periodKeys.map(key => {
-        return dividends.filter(d => d.ticker === t && _divPeriodKey(d) === key).reduce((s,d) => s + +d.amount, 0);
+        return paid.filter(d => d.ticker === t && _divPeriodKey(d) === key).reduce((s,d) => s + +d.amount, 0);
       });
       const c = STACKED_COLORS[i % STACKED_COLORS.length];
       return { label: t, data, backgroundColor: c + 'cc', borderColor: c, borderWidth: 1, borderRadius: 2 };
     });
-    const total = dividends.filter(d => periodKeys.includes(_divPeriodKey(d))).reduce((s,d) => s + +d.amount, 0);
+    const total = paid.filter(d => periodKeys.includes(_divPeriodKey(d))).reduce((s,d) => s + +d.amount, 0);
     document.getElementById('chart-total-label').textContent = 'إجمالي آخر 12 شهراً تقويمياً: ~' + total.toFixed(2) + ' ر.س';
     buildChart(canvas, labels, datasets, true);
     return;
   }
 
   const actualMap = {};
-  dividends.forEach(d => { const key = _divPeriodKey(d); actualMap[key] = (actualMap[key] || 0) + +d.amount; });
+  paid.forEach(d => { const key = _divPeriodKey(d); actualMap[key] = (actualMap[key] || 0) + +d.amount; });
   const received = periodKeys.map(k => actualMap[k] || 0);
   const total    = received.reduce((s,v) => s+v, 0);
   document.getElementById('chart-total-label').textContent = 'إجمالي آخر 12 شهراً تقويمياً: ~' + total.toFixed(2) + ' ر.س';
@@ -1323,11 +1302,12 @@ function renderMonthChart(canvas) {
 }
 
 function _buildIncomeTable() {
-  if (!dividends.length) return '<p class="small text-muted" style="padding:12px">لا توجد بيانات</p>';
+  const paid = _paidDividendRows();
+  if (!paid.length) return '<p class="small text-muted" style="padding:12px">لا توجد بيانات</p>';
 
   if (chartView === 'year') {
     const yearMap = {};
-    dividends.forEach(d => { yearMap[String(d.year)] = (yearMap[String(d.year)] || 0) + +d.amount; });
+    paid.forEach(d => { yearMap[_divPeriodKey(d).slice(0, 4)] = (yearMap[_divPeriodKey(d).slice(0, 4)] || 0) + +d.amount; });
     const years = Object.keys(yearMap).sort((a,b) => +b - +a);
     const total = Object.values(yearMap).reduce((s,v) => s+v, 0);
     const rows = years.map(y => `<tr><td>${y}</td><td class="num">${formatSAR(yearMap[y])}</td><td class="num text-muted">${(yearMap[y]/total*100).toFixed(1)}%</td></tr>`).join('');
@@ -1346,7 +1326,7 @@ function _buildIncomeTable() {
     // تاريخه 2026-01-05 وحقلاه year=2025/month=12 يظهر في **شهرين مختلفين**
     // بحسب أي زرّ تضغط داخل البطاقة الواحدة.
     const _key = `${yr}-${String(mo).padStart(2, '0')}`;
-    const amt = dividends.filter(x => _divPeriodKey(x) === _key).reduce((s,x) => s + +x.amount, 0);
+    const amt = paid.filter(x => _divPeriodKey(x) === _key).reduce((s,x) => s + +x.amount, 0);
     total += amt;
     const label = MONTHS_AR[mo-1] + ' ' + yr;
     rows.push(`<tr${amt === 0 ? ' style="opacity:0.4"' : ''}><td>${label}</td><td class="num">${amt > 0 ? formatSAR(amt) : '—'}</td></tr>`);
@@ -1512,6 +1492,7 @@ function renderDividendQuality() {
     const series = (isDPS ? dpsSeriesByTicker[ticker] : rawSeriesByTicker[ticker]) || [];
 
     const raw = rawSeriesByTicker[ticker];
+    const comparableDps = isDPS && series.length === raw.length;
     const trailing = raw.filter(payment => payment.t >= trailingCutoff.getTime());
     const h = holdings.find(x => x.ticker === ticker);
     const name = h?.name || dividends.find(d => String(d.ticker).trim().toUpperCase() === ticker)?.name || ticker;
@@ -1597,7 +1578,7 @@ function renderDividendQuality() {
 
     // ── 1. نمو التوزيعات (0–35) — متاح من نافذتين مكتملتين (~24 شهراً) ──
     let growthScore = null, yoy = null, cagrWin = null, yoyGap = null;
-    if (nFull >= 2) {
+    if (comparableDps && nFull >= 2) {
       // ⚠️ `fullWins` مُرشّحة: قد تفصل بين العنصرين نافذةٌ أو أكثر استُبعدت
       // (دفعة مفقودة، نافذة دخول). والرقم يُعرض تحت «نمو **سنوي**»،
       // فنمو سنتين يُقرأ نمو سنة: موزّع ربعي نامٍ فُوّتت دفعة منه
@@ -1617,7 +1598,7 @@ function renderDividendQuality() {
 
     // ── 2. الثبات (0–30) — معامل الاختلاف، متاح من ثلاث نوافذ مكتملة ──
     let volatilityScore = null, cv = null;
-    if (nFull >= 3) {
+    if (comparableDps && nFull >= 3) {
       const vals = fullWins.map(w => w.sum);
       const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
       const varc = vals.reduce((s, v) => s + Math.pow(v - mean, 2), 0) / vals.length;
@@ -1636,7 +1617,8 @@ function renderDividendQuality() {
     // (ج) عامل القطع — هنا يدخل **المبلغ**: أشد هبوط في DPS بين نافذتين
     //     مكتملتين متتاليتين. قطع 80% يهوي بالعامل إلى ~0.30، قطع 50% إلى ~0.59.
     let worstDrop = 0;
-    for (let i = 0; i + 1 < nFull; i++) {
+    for (let i = 0; comparableDps && i + 1 < nFull; i++) {
+      if (fullWins[i + 1].idx !== fullWins[i].idx + 1) continue;
       const ow = fullWins[i + 1].sum;
       if (ow > 0) worstDrop = Math.max(worstDrop, 1 - fullWins[i].sum / ow);
     }
@@ -1658,7 +1640,7 @@ function renderDividendQuality() {
 
     // الاتجاه: من آخر نافذتين مكتملتين (وإلا «جديد» — لا نحكم بعد)
     let trend = 'new';
-    if (nFull >= 2) {
+    if (comparableDps && fullWins[0]?.idx === 0 && fullWins[1]?.idx === 1 && !broken) {
       const last = fullWins[0].sum, prev = fullWins[1].sum;
       if      (last > prev * 1.02) trend = 'up';
       else if (last < prev * 0.98) trend = 'down';
@@ -1683,9 +1665,9 @@ function renderDividendQuality() {
       : `<span title="${lbl}" style="display:inline-block;padding:1px 7px;border-radius:10px;font-size:0.72rem;font-weight:700;
         background:${scoreColor(s)}22;color:${scoreColor(s)}">${s}</span>`;
   const trendEl = t =>
-    t === 'up'   ? '<span style="color:var(--success)">↑ نامٍ</span>' :
-    t === 'down' ? '<span style="color:var(--danger)">↓ تراجع</span>' :
-    t === 'new'  ? '<span style="color:var(--text-muted)" title="يحتاج نافذتي 12 شهراً مكتملتين للحكم على الاتجاه">🆕 جديد</span>' :
+    t === 'up'   ? '<span style="color:var(--success)">↑ ارتفاع مسجّل للسهم</span>' :
+    t === 'down' ? '<span style="color:var(--danger)">↓ انخفاض مسجّل للسهم</span>' :
+    t === 'new'  ? '<span style="color:var(--text-muted)" title="يتطلب أحدث نافذتين متتاليتين مكتملتين وبيانات توزيع السهم">غير كافٍ للحكم</span>' :
                    '<span style="color:var(--text-muted)">← ثابت</span>';
   const cagrFmt = v =>
     v == null ? '<span class="text-muted">—</span>' :
@@ -1753,7 +1735,7 @@ function renderDividendQuality() {
                   </div>`}
                 </div>
               </td>
-              <td style="text-align:center">${scoreBadge(s.continuityScore, `انتظام الدفع الفعلي × نضج السجل × عامل القطع${s.worstDrop > 0.10 ? ` — أشد هبوط ${(s.worstDrop*100).toFixed(0)}%` : ''}${s.broken ? ' — ⛔ انقطاع: التوزيع متوقف' : ''}`)}</td>
+              <td style="text-align:center">${scoreBadge(s.continuityScore, `انتظام الدفع الفعلي × نضج السجل × عامل القطع${s.worstDrop > 0.10 ? ` — أشد هبوط ${(s.worstDrop*100).toFixed(0)}%` : ''}${s.broken ? ' — تأخّر آخر توزيع مسجّل عن الدورية المقدّرة' : ''}`)}</td>
               <td style="text-align:center">${scoreBadge(s.growthScore, 'نمو DPS بين نوافذ الاثني عشر شهراً', 'يحتاج نافذة أخرى — النمو متاح من نافذتين مكتملتين (~24 شهراً من التوزيعات)')}</td>
               <td style="text-align:center">${scoreBadge(s.volatilityScore, 'انخفاض تذبذب DPS بين النوافذ (CV)', 'يحتاج نافذة أخرى — الثبات متاح من ثلاث نوافذ مكتملة')}</td>
                             <td class="num">
