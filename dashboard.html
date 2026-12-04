@@ -16,14 +16,16 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@300;400;500;700;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css?v=20260827a">
+  <link rel="stylesheet" href="css/ui-refresh.css?v=20261204a">
 </head>
-<body>
+<body class="ui-refresh ui-dashboard">
 
   <aside class="sidebar">
     <div class="sidebar-logo">
       <h2><img src="apple-touch-icon.png" alt="" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-left:8px">ثروة</h2>
       <p>مفكرة حسابية شخصية</p>
     </div>
+
     <nav class="sidebar-nav">
       <div class="nav-group">
         <button class="nav-group-btn" onclick="toggleNavGroup('grp-portfolio')">
@@ -109,12 +111,22 @@
       <button class="btn btn-primary" onclick="openModal()">+ إضافة سهم</button>
     </div>
 
+    <nav class="page-jumps" aria-label="انتقال سريع داخل لوحة التحكم">
+      <a class="primary" href="#dashboard-overview">الملخص</a>
+      <a href="#dashboard-performance">الأداء</a>
+      <a href="#dashboard-income">الدخل</a>
+      <a href="#dashboard-liquidity">السيولة</a>
+      <a href="#dashboard-risk">المخاطر</a>
+      <a href="#dashboard-allocation">التوزيع</a>
+      <a href="#dashboard-holdings">الأسهم</a>
+    </nav>
+
 
     <!-- مفتاح الموثوقية حُذف 2026-08-23: applyReliabilityBadges() يضع البادج
          نفسه على كل كرت ومعه الشرح كاملاً في title، فالمفتاح صفٌّ ثابت يشرح
          رموزاً تشرح نفسها عند المرور عليها. -->
 
-    <div class="dash-divider"><span class="n">١</span> النظرة العامة — أين أنا الآن</div>
+    <div class="dash-divider" id="dashboard-overview"><span class="n">١</span> النظرة العامة — أين أنا الآن</div>
     <div class="stats-grid stats-grid-3">
 
       <div class="stat-card dash-hero">
@@ -147,7 +159,7 @@
     <!-- شريط الخطة المحفوظة — يُخفى تلقائياً إن لم تُحفَظ خطة -->
     <div class="card" id="plan-goal-strip" style="display:none;padding:12px 14px;margin-bottom:14px"></div>
 
-    <div class="dash-divider"><span class="n">٢</span> مؤشرات الأداء — كيف أبلي</div>
+    <div class="dash-divider" id="dashboard-performance"><span class="n">٢</span> مؤشرات الأداء — كيف أبلي</div>
     <div class="stats-grid stats-grid-fill">
 
       <div class="stat-card">
@@ -202,7 +214,7 @@
 
     </div>
 
-    <div class="dash-divider"><span class="n">٣</span> الدخل والتوزيعات</div>
+    <div class="dash-divider" id="dashboard-income"><span class="n">٣</span> الدخل والتوزيعات</div>
     <div class="stats-grid stats-grid-fill">
 
       <div class="stat-card">
@@ -256,7 +268,7 @@
 
     </div>
 
-    <div class="dash-divider"><span class="n">٤</span> السيولة والأصول</div>
+    <div class="dash-divider" id="dashboard-liquidity"><span class="n">٤</span> السيولة والأصول</div>
     <div class="stats-grid stats-grid-fill">
 
       <div class="stat-card">
@@ -307,7 +319,7 @@
 
     </div>
 
-    <div class="dash-divider"><span class="n">٥</span> المخاطر وتفاصيل المحفظة</div>
+    <div class="dash-divider" id="dashboard-risk"><span class="n">٥</span> المخاطر وتفاصيل المحفظة</div>
     <div class="stats-grid stats-grid-fill">
 
       <div class="stat-card">
@@ -367,7 +379,7 @@
     </div>
 
     <!-- ⑥ التخصيص والهدف -->
-    <div class="dash-divider"><span class="n">٦</span> التخصيص والهدف</div>
+    <div class="dash-divider" id="dashboard-allocation"><span class="n">٦</span> التخصيص والهدف</div>
     <!-- Asset Allocation + Retirement Goal -->
     <div class="charts-grid">
       <div class="card">
@@ -487,7 +499,7 @@
     </div>
 
     <!-- ⑩ التفاصيل -->
-    <div class="dash-divider"><span class="n">١٠</span> التفاصيل — الأسهم في المحفظة</div>
+    <div class="dash-divider" id="dashboard-holdings"><span class="n">١٠</span> التفاصيل — الأسهم في المحفظة</div>
     <!-- Holdings table -->
     <div class="card">
       <div class="section-header">

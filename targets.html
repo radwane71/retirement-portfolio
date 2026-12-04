@@ -16,6 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@300;400;500;700;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css?v=20260827a">
+  <link rel="stylesheet" href="css/ui-refresh.css?v=20261204a">
   <style>
     /* ══ صفحة الأهداف — كل لون من رموز التصميم، لا قيم سداسية مكتوبة يدوياً ══ */
 
@@ -149,7 +150,7 @@
     .tg-review-note{margin:8px 0 0;line-height:1.6}
   </style>
 </head>
-<body>
+<body class="ui-refresh ui-targets">
   <aside class="sidebar">
     <div class="sidebar-logo"><h2><img src="apple-touch-icon.png" alt="" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-left:8px">ثروة</h2><p>مفكرة حسابية شخصية</p></div>
     <nav class="sidebar-nav">
@@ -226,6 +227,7 @@
     <div class="sidebar-footer">
       <button class="logout-btn" onclick="logout()"><span>🚪</span><span>تسجيل الخروج</span></button>
     </div>
+
   </aside>
 
   <main class="main">
@@ -236,9 +238,18 @@
       </div>
     </div>
 
+    <nav class="page-jumps" aria-label="انتقال سريع داخل صفحة الأهداف">
+      <a class="primary" href="#stock-targets-card">أهداف الأسهم</a>
+      <a href="#sector-targets-card">أهداف القطاعات</a>
+      <a href="#rebalancing-card">إعادة التوازن</a>
+      <a href="#maintenance-card">الضخ الشهري</a>
+    </nav>
+
     <!-- بطاقة الانضباط — الرقم القائد للصفحة -->
     <div id="targets-summary" class="mb-4"></div>
 
+    <details class="legend-panel">
+      <summary>دليل الحالات والعلامات</summary>
     <div class="legend">
       <span><span class="dot" data-k="good"></span> ✅ ضمن الهدف</span>
       <span><span class="dot" data-k="warn"></span> ⚠️ تنبيه (±1–3% من الهدف)</span>
@@ -247,9 +258,10 @@
       <span><span class="mk-tgt"></span> علامة الهدف على المقياس</span>
       <span><span class="mk-cap"></span> السقف الدستوري (15% للسهم · 25% للقطاع)</span>
     </div>
+    </details>
 
     <!-- أهداف الأسهم -->
-    <div class="card mb-6">
+    <div class="card mb-6" id="stock-targets-card">
       <div class="section-header">
         <span class="section-title">📌 أهداف الأسهم الفردية
           <button class="info-btn info-inline" type="button" onclick="showCardInfo('stock-targets')" title="ما فائدة أهداف الأسهم؟">ⓘ</button>
@@ -319,7 +331,7 @@
     </div>
 
     <!-- أهداف القطاعات -->
-    <div class="card">
+    <div class="card" id="sector-targets-card">
       <div class="section-header">
         <span class="section-title">🏷️ أهداف القطاعات
           <button class="info-btn info-inline" type="button" onclick="showCardInfo('sector-targets')" title="ما فائدة أهداف القطاعات؟">ⓘ</button>
@@ -433,7 +445,7 @@
       </div>
     </div>
 
-    <section class="card mt-6" aria-labelledby="maintenance-title">
+    <section class="card mt-6" id="maintenance-card" aria-labelledby="maintenance-title">
       <div class="section-header mb-4">
         <h2 class="section-title" id="maintenance-title">محرك الحفاظ على التوازن</h2>
       </div>

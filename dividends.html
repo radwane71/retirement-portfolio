@@ -16,8 +16,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@300;400;500;700;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css?v=20260827a">
+  <link rel="stylesheet" href="css/ui-refresh.css?v=20261204a">
 </head>
-<body>
+<body class="ui-refresh ui-dividends">
 
   <aside class="sidebar">
     <div class="sidebar-logo">
@@ -108,9 +109,16 @@
       </div>
     </div>
 
+    <nav class="page-jumps" aria-label="انتقال سريع داخل صفحة الأرباح الموزعة">
+      <a class="primary" href="#div-overview">الملخص</a>
+      <a href="#income-chart-card">اتجاه الدخل</a>
+      <a href="#div-records">السجلات</a>
+      <a href="#add-dividend">تسجيل توزيع</a>
+    </nav>
+
     <!-- Add form -->
-    <div class="card">
-      <div class="section-header"><span class="section-title">تسجيل أرباح جديدة</span></div>
+    <details class="card action-panel" id="add-dividend">
+      <summary><span class="summary-copy"><strong>تسجيل أرباح جديدة</strong><small>افتح النموذج عند وصول توزيع جديد</small></span></summary>
       <form id="div-form" onsubmit="addDividend(event)">
         <div class="form-grid">
           <div class="form-group"><label>تاريخ الاستلام *</label><input type="date" id="d-date" required></div>
@@ -133,7 +141,7 @@
           <button type="submit" class="btn btn-primary">تسجيل الأرباح</button>
         </div>
       </form>
-    </div>
+    </details>
 
     <!-- مؤشر ثقة البيانات التوزيعية -->
     <div id="div-confidence-banner" style="margin-bottom:12px"></div>
@@ -141,7 +149,7 @@
     <div id="div-stale-note" style="margin-bottom:12px;display:none"></div>
 
     <!-- Summary Stats Bar -->
-    <div class="section-header" style="margin-bottom:8px">
+    <div class="section-header" id="div-overview" style="margin-bottom:8px">
       <span class="section-title">📊 ملخص العائد التوزيعي</span>
       <button class="info-btn" type="button" onclick="showCardInfo('div-stats')" title="ما معنى هذه الأرقام؟" style="position:static;opacity:.7">ⓘ</button>
     </div>
@@ -225,7 +233,7 @@
     </div>
 
     <!-- All dividends -->
-    <div class="card">
+    <div class="card" id="div-records">
       <div class="section-header">
         <span class="section-title">جميع السجلات</span>
         <button class="btn btn-secondary btn-sm" onclick="exportDividendsCSV()">⬇ تصدير CSV</button>

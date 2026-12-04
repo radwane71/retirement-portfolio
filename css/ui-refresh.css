@@ -1,0 +1,70 @@
+/* Focused UI refresh for the three portfolio overview pages. */
+.ui-refresh .main { max-width: 1500px; }
+.ui-refresh .page-header { margin-bottom: 14px; }
+.ui-refresh .page-header-text h1 { letter-spacing: -.02em; }
+.ui-refresh .page-header-text p { max-width: 62ch; }
+
+.page-jumps {
+  display: flex; gap: 8px; align-items: center; overflow-x: auto;
+  padding: 8px; margin: 0 0 18px; border: 1px solid var(--border);
+  border-radius: 12px; background: var(--bg-2); scrollbar-width: thin;
+}
+.page-jumps a {
+  flex: 0 0 auto; padding: 7px 11px; border-radius: 8px; color: var(--text-2);
+  font-size: .78rem; font-weight: 700; text-decoration: none; white-space: nowrap;
+}
+.page-jumps a:hover, .page-jumps a:focus-visible { background: var(--bg-3); color: var(--accent); outline: none; }
+.page-jumps a.primary { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+
+.ui-dashboard .dash-divider { scroll-margin-top: 14px; margin-top: 24px; margin-bottom: 12px; }
+.ui-dashboard .stats-grid { gap: 10px; }
+.ui-dashboard .stat-card { min-height: 0; padding: 15px; }
+.ui-dashboard .stat-card .value { margin: 7px 0 3px; }
+.ui-dashboard .stat-card .sub { line-height: 1.45; }
+.ui-dashboard .eng-label { opacity: .62; }
+.ui-dashboard .stats-grid-fill { grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); }
+.ui-dashboard #dashboard-income + .stats-grid .stat-card,
+.ui-dashboard #dashboard-liquidity + .stats-grid .stat-card,
+.ui-dashboard #dashboard-risk + .stats-grid .stat-card { min-height: 148px; }
+
+.action-panel { scroll-margin-top: 14px; }
+.action-panel > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  cursor: pointer; list-style: none;
+}
+.action-panel > summary::-webkit-details-marker { display: none; }
+.action-panel > summary::after { content: 'فتح'; color: var(--accent); font-size: .76rem; font-weight: 700; }
+.action-panel[open] > summary::after { content: 'إغلاق'; }
+.action-panel[open] > summary { padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.action-panel .summary-copy { display: grid; gap: 3px; }
+.action-panel .summary-copy small { color: var(--text-2); font-weight: 400; }
+
+.ui-dividends #div-overview { scroll-margin-top: 14px; }
+.ui-dividends .tx-stats-bar { margin-bottom: 12px !important; }
+.ui-dividends #income-chart-card { scroll-margin-top: 14px; }
+.ui-dividends #div-records { scroll-margin-top: 14px; }
+.ui-dividends .charts-grid { gap: 12px; }
+.ui-dividends #income-chart-wrap { height: 230px !important; }
+
+.ui-targets .legend-panel { margin: 0 0 14px; }
+.ui-targets .legend-panel summary { cursor: pointer; color: var(--text-2); font-size: .78rem; font-weight: 700; }
+.ui-targets .legend-panel .legend { margin: 10px 0 0; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-2); }
+.ui-targets #stock-targets-card, .ui-targets #sector-targets-card,
+.ui-targets #rebalancing-card, .ui-targets #maintenance-card { scroll-margin-top: 14px; }
+.ui-targets .sect-sub { max-width: 95ch; }
+.ui-targets .table-wrapper { border: 1px solid var(--border); border-radius: 10px; }
+.ui-targets .table-wrapper thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-2); }
+.ui-targets .targets-total-bar { margin-top: 12px; }
+
+@media (max-width: 768px) {
+  .page-jumps { margin-inline: -4px; border-radius: 10px; }
+  .ui-dashboard .stats-grid-fill { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ui-dashboard .stat-card { padding: 13px; }
+  .ui-targets .section-header { align-items: flex-start; gap: 10px; }
+}
+@media (max-width: 520px) {
+  .ui-dashboard .stats-grid-fill { grid-template-columns: 1fr; }
+  .page-jumps { padding: 6px; }
+  .page-jumps a { padding: 7px 9px; }
+  .action-panel > summary { align-items: flex-start; }
+}
