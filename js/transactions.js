@@ -5,7 +5,7 @@ let stagingRows  = [];
 let _stagingId   = 0;
 
 // ── شروحات الكروت (showCardInfo المشتركة في utils.js) ──
-window.CARD_INFO = {
+if (!/(?:^|\/)settings\.html$/.test(location.pathname)) window.CARD_INFO = {
   'tx-stats': {
     title: '📊 ملخص المعاملات',
     body: `
@@ -597,10 +597,7 @@ function sortArrow(field) {
 }
 
 // ── Transaction Summary Stats ─────────────────────────────────
-function renderTxStats() {
-  const el = document.getElementById('tx-stats');
-  if (!el) return;
-
+function calculateTransactionStats(transactions, dividendsAll) {
   const buys   = transactions.filter(t => t.type === 'buy');
   const sells  = transactions.filter(t => t.type === 'sell');
   const grants = transactions.filter(t => t.type === 'grant');
@@ -611,9 +608,6 @@ function renderTxStats() {
   // متوسط التكلفة والربح المحقَّق لنفس السهم في اليوم نفسه.
   const sorted = txSortForWAC(transactions);
   const costMap = {}; // ticker → { shares, totalCost (شاملة عمولة + ضريبة) }
-
-  // الإحصاءات المحققة تتطلب كامل السجل — نافذة مبتورة تعطي أرقاماً مضللة
-  const statsComplete = _txTotalCount <= TX_PAGE_LIMIT;
 
   // ══════════════════════════════════════════════════════════════
   // التوزيعات جزء من عائد الصفقة — بلاغ المالك 2026-09-15:
@@ -681,7 +675,7 @@ function renderTxStats() {
                        ? poolNow * (sellShares / heldBefore) : 0;
       divPool[t.ticker] = poolNow - divShare;
 
-      const ev = { ticker: t.ticker, pnl, div: divShare };
+      const ev = { id: t.id, date: t.date, ticker: t.ticker, pnl, div: divShare };
       sellEvents.push(ev);
       lastSellOf[t.ticker] = ev;
 
@@ -717,6 +711,17 @@ function renderTxStats() {
 
   const totalBuyAmt  = buys.reduce((s, t)  => s + +t.total, 0);
   const totalSellAmt = sells.reduce((s, t) => s + +t.total, 0);
+  return { buys, sells, grants, totalBuyAmt, totalSellAmt, profitSells, profitAmount,
+    lossSells, lossAmount, priceProfitSells, priceLossSells, divCounted, sellEvents };
+}
+
+function renderTxStats() {
+  const el = document.getElementById('tx-stats');
+  if (!el) return;
+  const statsComplete = _txTotalCount <= TX_PAGE_LIMIT;
+  const { buys, sells, grants, totalBuyAmt, totalSellAmt, profitSells, profitAmount,
+    lossSells, lossAmount, priceProfitSells, priceLossSells, divCounted } =
+    calculateTransactionStats(transactions, dividendsAll);
 
   el.innerHTML = `
     <div class="tx-stat-item">
@@ -1011,4 +1016,8 @@ function exportTransactionsCSV() {
   showToast(`✓ تم تصدير ${transactions.length} معاملة`, 'success');
 }
 
-init();
+if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
+  window.buildTransactionReview = data => calculateTransactionStats(data.transactions, data.dividendRecords);
+} else {
+  init();
+}

@@ -446,26 +446,20 @@
     <!-- ── Monthly Review MD Export ── -->
     <div class="card mb-6">
       <div class="section-header mb-4">
-        <span class="section-title">📋 تقرير المراجعة الشامل — 4 ملفات</span>
+        <span class="section-title">📋 تقرير المراجعة الشامل</span>
       </div>
       <p style="font-size:0.9rem;color:var(--text-2);margin-bottom:12px">
-        يُصدّر <strong>أربعة ملفات .md</strong> مترابطة تحتوي <strong>كل رقم ونسبة في النظام</strong> —
-        كل سهم، كل معاملة، كل توزيعة، كل نقطة مؤشر، كل تقييم، وكل خطة. لكل ملف فهرس وروابط داخلية،
-        ولكل قسم خلاصة تنفيذية ثم الأرقام ثم <strong>تشخيص ما تعنيه</strong>.
-        التقارير وحدها تكفي لتحليل المحفظة والوضع المالي بالكامل بلا فتح الموقع.
+        ينزّل <strong>ملف Markdown واحدًا</strong> يضم ملخص المحفظة، التحليلات، الخطط والتقييمات المحفوظة،
+        والبيانات الأصلية المقروءة. يوضح جرد المصادر ما تم جلبه وما ينقص المراجعة.
       </p>
       <ul style="font-size:0.82rem;color:var(--text-2);margin:0 0 16px 0;padding-right:18px;line-height:2">
         <li><strong>الجزء A — المحفظة والقرار:</strong> الحالة في سطور، الحيازات بأوزانها وانحرافاتها، الأهداف، محرّك القرار، سجل التقييمات، <strong>فحص الامتثال للدستور قاعدة بقاعدة</strong>، و<strong>ما يحتاج قراراً الآن</strong> مرتَّباً بالأولوية</li>
         <li><strong>الجزء B — الأداء والدخل:</strong> TWR، <strong>XIRR للمحفظة ولكل مركز</strong>، ربح البيع والربح غير المحقق، التوزيعات والعائد الكلي، <strong>كل نقاط مؤشر تاسي المسجّلة</strong> والمقارنة، المخاطر والتدقيق السلوكي</li>
         <li><strong>الجزء C — التخطيط والثروة:</strong> صافي الثروة، العقار، الراتب، الصكوك، التدفقات، <strong>خطط التوقعات بمساراتها وسيناريوهاتها</strong>، أهداف الحياة، الجرد، دفتر المراجعة</li>
-        <li><strong>الجزء D — البيانات الخام:</strong> كل صف وكل عمود في كل جدول، بلا عيّنة وبلا اقتطاع</li>
+        <li><strong>البيانات الخام:</strong> السجلات من المصادر المقروءة بقيمها الأصلية، ومنها المؤرشف والإعدادات والمرفقات</li>
       </ul>
-      <div class="note" data-state="warn" style="margin-bottom:14px">
-        <strong>تنبيه المتصفح:</strong> التصدير ينزّل <strong>4 ملفات تباعاً</strong> — قد يسألك المتصفح
-        عن السماح بتنزيلات متعددة، فاسمح بها. البناء يعرض نسبة تقدّم ولا يجمّد الصفحة.
-      </div>
       <button class="btn btn-primary" id="btn-export-md" onclick="exportMonthlyReviewMD()">
-        📋 تصدير التقارير الأربعة (.md)
+        📋 تصدير تقرير المراجعة (.md)
       </button>
       <div class="backup-status" id="md-export-status"></div>
     </div>
@@ -537,7 +531,7 @@
   <script src="js/tadawul-data.js?v=20260826b"></script>
   <script src="js/declutter.js?v=20260827a"></script>
   <script src="js/navtoggle.js?v=20260826b"></script>
-  <script src="js/settings.js?v=20261129h"></script>
+  <script src="js/settings.js?v=20261204-review"></script>
   <script>
     (async () => {
       const { data: { user } } = await supabaseClient.auth.getUser();

@@ -48,7 +48,7 @@ const has = re => re.test(DE);
   t('وتحجب التنفيذ قبل الاكتمال', has(/status: 'watch', gatedBy: 'م\.43'/), true);
   t('recordReadings مستدعاة بعد التقييم', has(/recordReadings\(_results\)/), true);
   t('وتستعمل pushReading', has(/log = pushReading\(log, r\.ticker, k,/), true);
-  t('والسجل يُحمَّل في loadAll', has(/readingsLog\s+= \(await cdLoad\('readings'/), true);
+  t('والسجل يُحمَّل في loadAll ويصل إلى الحساب', has(/readings:\s*await cdLoad\('readings'/) && has(/readingsLog\s*=\s*readings\s*\|\|/), true);
   t('وجدول القراءات يُعرَض', /id="de-readings"/.test(HTML), true);
   t('وrenderLedgers مستدعاة', has(/renderLedgers\(\);/), true);
 }

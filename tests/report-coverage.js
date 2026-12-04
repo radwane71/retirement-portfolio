@@ -29,9 +29,9 @@ t('البيانات الخام تحتفظ بالسجلات المؤرشفة وا
 // ── ① كل جدول في النسخة له قسم في التقرير ──
 const tables = (S.match(/const TABLES = \[([\s\S]*?)\];/) || [])[1] || '';
 const tblNames = [...tables.matchAll(/'([a-z_]+)'/g)].map(m => m[1]);
-const tblMissing = tblNames.filter(x => !REP.includes(x));
-if (tblMissing.length) console.log('   بلا قسم:', tblMissing.join(', '));
-t(`كل جداول النسخة (${tblNames.length}) مقروءة في التقرير`, tblMissing.length === 0);
+t(`كل جداول النسخة (${tblNames.length}) تدخل جرد القراءة والتصدير`,
+  S.includes('await Promise.all(TABLES.filter(table => !sourceRows.has(table)')
+  && REP.includes('if (!listed.has(table) && sourceRows.has(table)) dumpTable(table, sourceRows.get(table))'));
 
 // ── ② السجلات الدستورية — كلها تاريخية ويُبنى عليها القرار ──
 const CD = fs.readFileSync(ROOT + 'js/constitution-data.js', 'utf8');

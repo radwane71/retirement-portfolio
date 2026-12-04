@@ -160,7 +160,7 @@ const M72_DECISION_AR = {
   exit: 'خروج', deferred_exit: 'خروج مؤجَّل', watch: 'مراقبة',
 };
 
-async function fetchAllRows(table, customize) {
+async function fetchAllRows(table, customize, { strict = false } = {}) {
   const PAGE = 1000;
   const rows = [];
   for (let from = 0; ; from += PAGE) {
@@ -175,7 +175,7 @@ async function fetchAllRows(table, customize) {
     const orderCol = ORDER_COL[table] || 'id';
     q = q.order(orderCol, { ascending: true });
     let { data, error } = await q.range(from, from + PAGE - 1);
-    if (error && (error.code === '42703' || /column .* does not exist/i.test(error.message || ''))) {
+    if (!strict && error && (error.code === '42703' || /column .* does not exist/i.test(error.message || ''))) {
       // عمود ترتيب غير موجود: نُعيد بلا ترتيب بدل إسقاط الجدول كاملاً،
       // ونُعلن ذلك لأن الترقيم يفقد قطعيّته حينها.
       console.warn(`[backup] ${table}: تعذّر الترتيب بـ${orderCol} — ترقيم بلا ترتيب`);
@@ -184,7 +184,7 @@ async function fetchAllRows(table, customize) {
       ({ data, error } = await q2.range(from, from + PAGE - 1));
     }
     if (error) {
-      if (error.code === '42P01') return rows;
+      if (!strict && error.code === '42P01') return rows;
       throw new Error(`خطأ في جدول ${table}: ${error.message}`);
     }
     rows.push(...(data || []));
@@ -1538,15 +1538,29 @@ async function exportMonthlyReviewMD() {
     const { data: { user } } = await supabaseClient.auth.getUser();
     if (!user) throw new Error('انتهت جلستك — أعد تسجيل الدخول ثم أعد المحاولة');
 
+    const missingSources = [];
+    const noteMissing = (name, why) => missingSources.push({ name, why });
+    const sourceRows = new Map();
+    const sourceErrors = new Map();
+    const settingSources = new Map();
     // ── جلب كل الجداول ─────────────────────────────────────
     // ترقيم صفحات 1000/دفعة (fetchAllRows) — بلا حد يقتطع الجداول الكبيرة بصمت
     // + فلترة user_id صراحةً (دفاع في العمق): لا يعتمد التقرير على RLS وحدها،
     //   فأي خلل في سياسة لا يُسرِّب صفوف مستخدم آخر إلى تقرير المالك.
-    const fetchTable = (table, order) =>
-      fetchAllRows(table, q => {
-        let x = q.eq(ownerColOf(table), user.id);
-        return order ? x.order(order, { ascending: true }) : x;
-      });
+    const fetchTable = async (table, order) => {
+      try {
+        const rows = await fetchAllRows(table, q => {
+          const owned = q.eq(ownerColOf(table), user.id);
+          return order ? owned.order(order, { ascending: true }) : owned;
+        }, { strict: true });
+        sourceRows.set(table, rows);
+        return rows;
+      } catch (error) {
+        sourceErrors.set(table, error.message);
+        noteMissing(table, error.message);
+        return [];
+      }
+    };
 
     setStatus('md-export-status', 'info', 'جارٍ تحميل البيانات…');
     const [holdings, rawTransactions, rawDividendRecords, rawCashflows, snapshots,
@@ -1570,6 +1584,13 @@ async function exportMonthlyReviewMD() {
       fetchTable('portfolio_cash'),
       fetchTable('review_log_attachments', 'created_at'),
     ]);
+    await Promise.all(TABLES.filter(table => !sourceRows.has(table) && !sourceErrors.has(table))
+      .map(table => fetchTable(table)));
+    const unavailableCore = ['holdings', 'transactions', 'dividends', 'cashflow_entries']
+      .filter(table => sourceErrors.has(table));
+    if (unavailableCore.length) {
+      throw new Error('تعذّر جلب بيانات المحفظة الأساسية: ' + unavailableCore.join('، '));
+    }
     const transactions = rawTransactions.filter(t => t.is_archived === false);
     const dividendRecords = rawDividendRecords.filter(d => d.is_archived === false);
     const cashflows = rawCashflows.filter(c => c.is_archived === false);
@@ -1584,32 +1605,85 @@ async function exportMonthlyReviewMD() {
     // M-2: use userLsKey so we read this user's data on shared devices
     const lsGet = (key, def) => {
       try {
-        const v = localStorage.getItem(userLsKey(key)) ?? localStorage.getItem(key);
-        return JSON.parse(v) || def;
+        const v = localStorage.getItem('u:' + user.id + ':' + key);
+        return v == null ? def : JSON.parse(v) ?? def;
       } catch { return def; }
     };
+    const remoteSettings = new Map((sourceRows.get('user_settings') || []).map(row => [row.key, row]));
     const syncedGet = async (key, def) => {
-      try {
-        const remote = (typeof loadUserSetting === 'function') ? await loadUserSetting(key) : null;
-        if (remote != null) return remote;
-      } catch { /* تجاهل — نرجع للكاش */ }
-      return lsGet(key, def);
+      const row = remoteSettings.get(key);
+      if (row) {
+        try {
+          const value = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
+          settingSources.set(key, { source: 'user_settings', updatedAt: row.updated_at, value });
+          return value ?? def;
+        } catch {
+          noteMissing(key, 'القيمة المحفوظة غير قابلة للقراءة.');
+        }
+      }
+      const cached = lsGet(key, null);
+      settingSources.set(key, { source: cached == null ? 'missing' : 'device', value: cached });
+      return cached ?? def;
     };
     const retGoal    = await syncedGet('retirement_goal_v1', { monthly: 0, swr: 4 });
     const salaryData = await syncedGet('salary_planner_v1',  { categories: [], entries: [] });
     const sukukData  = await syncedGet('sukuk_planner_v1',   { opportunities: [] });
     const benchmark  = await syncedGet('tharwa-benchmark_v1', []);
-    // AUDIT-FIX (2026-08-21): مقاييس الأداء تُقرأ من لقطة صفحة الأداء ولا تُعاد
-    // حسابها هنا. كان التقرير يحسبها بصيغ خاصة (أساس لقطات صافي الثروة وصيغ
-    // تسبق إصلاحات أغسطس 2026) **ويصرّح بأنها مطابقة للصفحة** — وهي ليست كذلك.
-    // اثنتا عشرة نتيجة تدقيق مؤكَّدة سببها هذا الازدواج وحده.
-    const perfSnap = await syncedGet('performance_snapshot_v1', null);
-    const _snapAge = (perfSnap && perfSnap.generated_at)
-      ? Math.floor((Date.now() - new Date(perfSnap.generated_at).getTime()) / 86400000) : null;
-    const _snapNote = (what) => {
-      p(`_⚠️ ${what} تُحسب في **صفحة الأداء التاريخي** ولا يُعاد حسابها هنا (لئلا يتضارب رقمان تحت اسم واحد)._`);
-      p('_افتح صفحة الأداء التاريخي مرة واحدة — تُحفظ مقاييسها تلقائياً ثم تظهر في التقرير التالي._');
+    // الحساب يستخدم نفس الدوال التي تستخدمها صفحة الأداء.
+    const valuations = await syncedGet('valuation_history_v1', []);
+    const priceHistory = await syncedGet('price_history_v1', null);
+    const forecastPlans = await syncedGet('forecast_plans_v1', []);
+    const reviewData = {
+      holdings, transactions, dividendRecords, dividends, cashflows, snapshots, priceHistory,
+      valuations, stockTargets, sectorTargets, tasks, reviewLog, retGoal, userStocks,
+      forecastPlans: Array.isArray(forecastPlans) ? forecastPlans : [],
+      config: await syncedGet('decision_engine_v1', {}),
+      overrideDates: await syncedGet('target_review_dates_v1', null),
+      zeroTargets: await syncedGet('stock_zero_targets_v1', []),
+      priceWatch: await syncedGet('price_watch_v1', {}),
+      readings: await syncedGet('readings_log_v1', {}),
+      categories: await syncedGet('category_history_v1', {}),
+      deferred: await syncedGet('deferred_exits_v1', {}),
+      audit: await syncedGet('audit_log_v1', []),
     };
+    const calculateReview = async (name, load, build, required) => {
+      const unavailable = required.filter(table => sourceErrors.has(table));
+      if (unavailable.length) {
+        noteMissing(name, 'تعذّر جلب: ' + unavailable.join('، '));
+        return null;
+      }
+      try {
+        await Reflect.apply(load, null, []);
+        return await Reflect.apply(build, null, [reviewData]);
+      } catch (error) {
+        noteMissing(name, error.message);
+        return null;
+      }
+    };
+    const [performanceReview, dividendReview, decisionReview, targetsReview, forecastReview, transactionReview] = await Promise.all([
+      calculateReview('الأداء التاريخي', () => import('./performance.js?v=20261204-review'),
+        data => window.buildPerformanceReview(data), ['holdings', 'transactions', 'dividends', 'cashflow_entries', 'net_worth_snapshots']),
+      calculateReview('تحليل التوزيعات', () => import('./dividends.js?v=20261204-review'),
+        data => window.buildDividendReview(data), ['holdings', 'transactions', 'dividends']),
+      calculateReview('حساب محرّك القرار وخططه', () => import('./decision-engine.js?v=20261204-review'),
+        data => window.buildDecisionReview(data), ['holdings', 'transactions', 'dividends', 'stock_targets', 'sector_targets', 'portfolio_tasks', 'review_log', 'user_settings']),
+      calculateReview('إعادة التوازن وتوزيع الضخ', () => import('./targets.js?v=20261204-review'),
+        data => window.buildTargetsReview(data), ['holdings', 'stock_targets', 'portfolio_tasks', 'user_stocks', 'user_settings']),
+      calculateReview('الرؤية المستقبلية ومحاكاة الخطط', () => import('./forecast.js?v=20261204-review'),
+        data => window.buildForecastReview(data), ['holdings', 'transactions', 'dividends', 'cashflow_entries', 'user_settings']),
+      calculateReview('تصنيف صفقات البيع بعد التوزيعات', () => import('./transactions.js?v=20261204-review'),
+        data => window.buildTransactionReview(data), ['transactions', 'dividends']),
+    ]);
+    const decisionForReport = decisionReview;
+
+    let constitutionText = null;
+    try {
+      const response = await fetch('CLAUDE.md');
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      constitutionText = await response.text();
+    } catch (error) {
+      noteMissing('نص دستور المحفظة', error.message);
+    }
     // life_goals_v1 يُزامَن عبر user_settings (life-goals.js: saveUserSetting/loadUserSetting)
     // — كان يُقرأ من localStorage فقط فيظهر التقرير بلا أهداف على جهاز جديد.
     const lifeGoals  = await syncedGet('life_goals_v1', []);
@@ -1643,8 +1717,7 @@ async function exportMonthlyReviewMD() {
     };
 
     // ════════════════════════════════════════════════════════
-    // مُوجِّه التقارير (Books) — التقرير الواحد الضخم مُقسَّم إلى أربعة
-    // ملفات مترابطة. h1/h2/h3/p/hr تكتب في الكتاب الحالي فقط، فتقسيم
+    // مُوجِّه أقسام التقرير الواحد. h1/h2/h3/p/hr تكتب في القسم الحالي فقط، فتقسيم
     // قسمٍ = سطر book('X') واحد قبله.
     // ════════════════════════════════════════════════════════
     const BOOKS = {
@@ -1691,9 +1764,19 @@ async function exportMonthlyReviewMD() {
       await new Promise(r => setTimeout(r, 0));
     };
 
-    // سجل المصادر المتعذّرة — الدستور §8: لا حذف صامت ولا تقدير صامت
-    const missingSources = [];
-    const noteMissing = (name, why) => missingSources.push({ name, why });
+    // سياج أطول من أي سياج داخل البيانات، لصون النصوص والمرفقات كما حُفظت.
+    const jsonBlock = value => {
+      const json = JSON.stringify(value, null, 2);
+      const longest = (json.match(/`+/g) || []).reduce((max, run) => Math.max(max, run.length), 2);
+      const fence = '`'.repeat(longest + 1);
+      p(fence + 'json\n' + json + '\n' + fence);
+    };
+    const byTickerTrades = new Map();
+    for (const row of transactions) {
+      if (!byTickerTrades.has(row.ticker)) byTickerTrades.set(row.ticker, []);
+      byTickerTrades.get(row.ticker).push(row);
+    }
+    const realizedNow = [...byTickerTrades.values()].reduce((sum, rows) => sum + walkWAC(rows).realized, 0);
 
     // ════════════════════════════════════════════════════════
     // دليل القراءة (يُكرَّر في كل تقرير عند التجميع)
@@ -1702,13 +1785,13 @@ async function exportMonthlyReviewMD() {
     {
       const g = t => READING_GUIDE.push(t + '\n');
       g('**المصطلحات المستخدمة:**');
-      g('- **avg_price / متوسط التكلفة**: متوسط سعر الشراء المرجَّح لكل سهم (price × shares / total_shares)، لا يشمل العمولة');
+      g('- **avg_price / متوسط التكلفة**: التكلفة المرجّحة للسهم المتبقي. تكلفة الشراء في سجل المعاملات تشمل العمولة والضريبة.');
       g('- **cost_basis / تكلفة الحيازة**: avg_price × عدد الأسهم المتبقية — التكلفة الفعلية لما يُحتفظ به حالياً');
       g('- **unrealized_pnl**: (current_price − avg_price) × shares — ربح/خسارة ورقية لم تُحقَّق بعد');
       g('- **realized_pnl**: عائد البيع − تكلفة الأسهم المباعة — ربح/خسارة فعلي من صفقات البيع المكتملة');
       g('- **YOC (Yield on Cost)**: أرباح موزعة ÷ تكلفة الحيازة × 100 — العائد على التكلفة الأصلية');
       g('- **XIRR**: العائد السنوي المركّب الحقيقي المراعي لتوقيت كل تدفق نقدي (Newton-Raphson على NPV=0)');
-      g('- **TWR**: العائد المعدَّل بالزمن (Modified Dietz) — يعزل قراراتك بإزالة أثر الإيداع والسحب');
+      g('- **TWR**: العائد الموزون بالزمن، وفق سلسلة الأسعار والتوزيعات والتدفقات في تبويب العائد.');
       g('- **total في المعاملات**: للشراء = price × shares + عمولة + VAT | للبيع = price × shares − عمولة − VAT');
       // ⚠️ يُشتقّ من الثوابت لا يُكتب نصّاً — كان يُعلن سقف 100 ر.س بعد إلغائه
       g(`- **العمولة**: ${(COMMISSION_RATE * 100).toFixed(3)}% من قيمة الصفقة`
@@ -1792,8 +1875,8 @@ async function exportMonthlyReviewMD() {
         const topW    = _grandMkt > 0 && topH ? (+topH.shares * +topH.current_price) / _grandMkt * 100 : 0;
         const noTgt   = holdings.filter(h => _tgtMap[h.ticker] == null).length;
         const diag = [];
-        diag.push(`- **حجم المحفظة:** ${holdings.length} سهم — ${holdings.length < 15 ? '⚠️ أقل من الحد الأدنى الدستوري (15)' : holdings.length > 20 ? '⚠️ أعلى من السقف الدستوري (20)' : '✅ داخل النطاق المستهدف 18–25 (الدستور §1)'}.`);
-        if (topH) diag.push(`- **أكبر مركز:** ${topH.ticker} عند ${PCT(topW)} من المحفظة — ${topW > 12.75 ? '🔴 يتجاوز حتى سقف القيادي 12% + منطقة السماح' : topW > 7.75 ? '🟡 فوق سقف السهم العادي 7% (مقبول فقط إن كان قيادياً)' : '✅ تحت السقف'}.`);
+        diag.push(`- **حجم المحفظة:** ${holdings.length} سهم. النطاق الأساسي ${SIZE_MIN}–${SIZE_MAX}، والحد المؤقت ${SIZE_GRACE_MAX} أثناء تنفيذ الخروج وفق م.29.`);
+        if (topH) diag.push(`- **أكبر مركز:** ${topH.ticker} عند ${PCT(topW)} من المحفظة. فحص السقف حسب فئة السهم في قسم الامتثال.`);
         diag.push(`- **الرابحون مقابل الخاسرون:** ${winners} سهم فوق متوسط تكلفته، ${losers} تحته.`);
         diag.push(`- **موثوقية الأسعار:** ${staleN} سهم سعره أقدم من 7 أيام، و${noTsN} سهم بلا طابع زمني. ${staleN + noTsN > 0 ? '⚠️ كل رقم مبني على السعر (الوزن، الانحراف، XIRR) يرث هذا الضعف.' : '✅ كل الأسعار حديثة.'}`);
         diag.push(`- **الأهداف:** ${noTgt} سهم بلا هدف وزن مسجّل${noTgt ? ' — لا يُلفَّق لها هدف من السقف؛ يُقاس التزامها بالسقف الدستوري فقط.' : '.'}`);
@@ -1835,6 +1918,19 @@ async function exportMonthlyReviewMD() {
     book('D');
     await tick('المعاملات');
     h2('2. سجل المعاملات الكامل (Transactions)');
+    if (transactionReview) {
+      h3('تصنيف البيع بإجمالي العائد كما في سجل المعاملات');
+      const tr = transactionReview;
+      p(mdTable(['المقياس', 'القيمة'], [
+        ['مبيعات رابحة بعد التوزيعات', tr.profitSells],
+        ['مبيعات خاسرة بعد التوزيعات', tr.lossSells],
+        ['مبيعات رابحة بفرق السعر وحده', tr.priceProfitSells],
+        ['مبيعات خاسرة بفرق السعر وحده', tr.priceLossSells],
+        ['التوزيعات المنسوبة للأسهم المباعة', SAR(tr.divCounted)],
+      ]));
+      p(mdTable(['المعاملة','التاريخ','الرمز','فرق السعر','التوزيعات المنسوبة','العائد الكلي'],
+        tr.sellEvents.map(e => [e.id, e.date, e.ticker, SAR(e.pnl), SAR(e.div), SAR(e.pnl + e.div)])));
+    }
     p(`إجمالي عدد المعاملات: **${transactions.length}**  `);
     p('النوع: buy = شراء | sell = بيع | grant = منحة مجانية  ');
     p('total للشراء = قيمة الصفقة + عمولة + VAT | total للبيع = قيمة الصفقة − عمولة − VAT');
@@ -2112,6 +2208,12 @@ async function exportMonthlyReviewMD() {
     await tick('أهداف الأوزان');
     h2('7. أهداف الأوزان (Targets)');
     p('الأوزان المستهدفة لكل سهم وقطاع. الوزن الحالي محسوب من القيمة السوقية الحالية.');
+    if (targetsReview) {
+      h3('إعادة التوازن وتوزيع الضخ الشهري');
+      p('سيناريو مراجعة بمبلغ ' + SAR(targetsReview.budget) + ' ر.س من ' + targetsReview.budgetSource
+        + '، وفق الخيارات الافتراضية للصفحة. المبالغ والحصص افتراضية إلى أن يختار المالك إجراءه.');
+      jsonBlock(targetsReview);
+    }
 
     const totalMktNow = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
 
@@ -2273,7 +2375,7 @@ async function exportMonthlyReviewMD() {
 
     if (doneTasks.length) {
       h3(`المهام المنجزة (${doneTasks.length})`);
-      const dtRows = doneTasks.slice(-20).map(t => [
+      const dtRows = doneTasks.map(t => [
         t.ticker || '—', TYPE_AR[t.type] || t.type,
         t.closed_at ? t.closed_at.slice(0,10) : '—',
         (t.notes || '—').replace(/\n/g, ' ')
@@ -2297,23 +2399,7 @@ async function exportMonthlyReviewMD() {
     const totalMktValue   = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
     const totalUnrealPnL  = totalMktValue - totalCostBasis;
     // Use t.total for buy cost (includes commission+VAT) — consistent with performance.js buildPositionData
-    const totalRealPnL    = (() => {
-      const closedMap = {};
-      transactions.forEach(t => {
-        const tk = t.ticker;
-        if (!closedMap[tk]) closedMap[tk] = { buyShares: 0, buyCost: 0, sellRev: 0, sellShares: 0 };
-        if (t.type === 'buy' || t.type === 'grant') {
-          closedMap[tk].buyCost  += +t.total;   // total = price×shares + commission + VAT (grant = 0)
-          closedMap[tk].buyShares += +t.shares;
-        }
-        if (t.type === 'sell') { closedMap[tk].sellRev += +t.total; closedMap[tk].sellShares += +t.shares; }
-      });
-      return Object.values(closedMap).reduce((s, v) => {
-        if (v.buyShares < 0.001) return s;
-        const avgCost = v.buyCost / v.buyShares;
-        return s + v.sellRev - avgCost * v.sellShares;
-      }, 0);
-    })();
+    const totalRealPnL = realizedNow;
     const totalDivAll      = dividends.reduce((s, d) => s + +d.amount, 0);
     const currentYearDivs  = dividends.filter(d => d.year === today.getFullYear()).reduce((s, d) => s + +d.amount, 0);
     const yoc              = totalCostBasis > 0 ? totalDivAll / totalCostBasis * 100 : 0;
@@ -3261,7 +3347,7 @@ async function exportMonthlyReviewMD() {
     book('C');
     await tick('المرفقات');
     h2('24. مرفقات دفتر المراجعة (Review Log Attachments)');
-    p('قائمة الملفات المرفقة بمراجعات الأسهم — metadata فقط؛ المحتوى الثنائي محفوظ في قاعدة البيانات ويُستعاد بالنسخة الاحتياطية JSON.');
+    p('فهرس الملفات المرفقة بمراجعات الأسهم. يتضمن ملحق البيانات النص المقروء والمحتوى الأصلي لكل مرفق.');
     if (reviewAttachments.length) {
       p(`**إجمالي المرفقات:** ${reviewAttachments.length} ملف`);
       const attRows = reviewAttachments.map(a => {
@@ -3314,10 +3400,12 @@ async function exportMonthlyReviewMD() {
     book('A');
     await tick('محرّك القرار');
     h2('26. محرّك القرار (Decision Engine) — تطبيق دستور المحفظة آلياً');
-    p('يطبّق القواعد الثابتة في الدستور (CLAUDE.md) على بيانات المحفظة الحيّة. اللقطة أدناه تُحفظ آلياً عند كل فتح لصفحة «محرّك القرار». لتحديثها بأحدث الأسعار: افتح الصفحة مرة واحدة ثم أعد تصدير هذا التقرير.');
+    p(decisionReview
+      ? 'حُسب القرار وخططه وقت التصدير من البيانات المسجّلة وقراءات الدستور المحفوظة.'
+      : 'تعذّر الحساب وقت التصدير. راجع حالة المصادر.');
     {
       const cell   = v => String(v == null ? '—' : v).replace(/\|/g, '\\|').replace(/\n+/g, ' ');
-      const deSnap = await syncedGet('decision_engine_snapshot_v1', null);
+      const deSnap = decisionForReport;
       const deCfg  = await syncedGet('decision_engine_v1', {});
 
       if (deSnap && Array.isArray(deSnap.results) && deSnap.results.length) {
@@ -3438,7 +3526,13 @@ async function exportMonthlyReviewMD() {
           p('');
         });
       } else {
-        p('_لا توجد لقطة محفوظة لمحرّك القرار بعد. افتح صفحة «محرّك القرار» مرة واحدة ثم أعد تصدير التقرير._');
+        p('_لا توجد نتائج قرار قابلة للعرض. راجع حالة المصادر والحيازات._');
+      }
+
+      if (decisionReview?.plans) {
+        h3('خطط الوصول إلى الأهداف');
+        p('خطة الأسهم مع مراعاة السعر، وخطة الوزن فقط، وفجوات القطاعات.');
+        jsonBlock(decisionReview.plans);
       }
 
       // المدخلات اليدوية المحفوظة للمحرّك
@@ -3576,29 +3670,36 @@ async function exportMonthlyReviewMD() {
     book('B');
     await tick('العائد المعدَّل بالزمن');
     h2('29. الأداء التفصيلي — العائد المعدَّل بالزمن (TWR)');
-    p('العائد المعدَّل بالزمن (Time-Weighted Return، معيار GIPS بطريقة Modified Dietz) يعزل أداء قراراتك الاستثمارية بإزالة أثر إيداعاتك وسحوباتك.');
-    {
-      const b = perfSnap && perfSnap.benchmark;
-      if (b) {
-        // AUDIT 2026-08-22 — قرار المالك: أُزيلت كل صفوف مقارنة تاسي وألفا.
-        // آلية بنائها تقوم على استيفاء سعر المؤشر وافتراض عائد توزيعات سوق
-        // ثابت مكتوب في الكود، فالناتج مُستنبَط لا مقيس. القاعدة: ما لسنا
-        // واثقين منه 100% لا يُعرض. ⚠️ لا تُعِد هذه الصفوف.
-        // يبقى عائد محفظتك (TWR) — مقيس من لقطاتك ومعاملاتك وحدها.
-        p(mdTable(['المقياس','القيمة'], [
-          ['الفترة', (b.from && b.to) ? `${b.from} ← ${b.to}` : 'غير مسجَّلة في اللقطة'],
-          ['عائد محفظتك (TWR، تراكمي)', (b.portDelta >= 0 ? '+' : '') + PCT(b.portDelta)],
-          ['نقاط القياس', b.points == null ? 'غير مسجَّل' : String(b.points)],
-          ['أساس المحفظة', perfSnap.basisLabel || '—'],
-        ]));
-        p(`_المصدر: لقطة صفحة الأداء التاريخي${_snapAge != null ? ` (عمرها ${_snapAge} يوماً)` : ''}. الأرقام هنا **نسخة** منها لا حساباً مستقلاً._`);
-        p(`_الوحدة **تراكمية على الفترة** لا سنوية._`);
-        if (_snapAge != null && _snapAge > 7) {
-          p(`_⏰ اللقطة عمرها ${_snapAge} يوماً — افتح صفحة الأداء لتحديثها قبل الاعتماد على هذه الأرقام._`);
-        }
-      } else {
-        _snapNote('مقاييس TWR');
-      }
+    const returns = performanceReview?.returns;
+    if (returns?.ok) {
+      p(mdTable(['المقياس','القيمة'], [
+        ['الفترة', returns.first.date + ' ← ' + returns.last.date],
+        ['TWR تراكمي', PCT(returns.total * 100)],
+        ['TWR مُسنوى', returns.years >= 1 ? PCT((Math.pow(1 + returns.total, 1 / returns.years) - 1) * 100) : 'مدة أقل من سنة'],
+        ['XIRR', returns.xirr == null ? 'غير متوفر' : PCT(returns.xirr * 100)],
+        ['نقاط القياس', returns.pts.length],
+        ['أسهم مستبعدة من XIRR لغياب السعر', returns.xirrExcluded.join('، ') || '—'],
+      ]));
+      h3('العائد لكل سنة');
+      p(mdTable(['السنة','TWR','من','إلى','الأيام','صافي الضخ','التغطية'],
+        returns.byYear.map(y => [y.year, PCT(y.ret * 100), y.from, y.to, y.days, SAR(y.netFlow), y.partial ? 'جزئية' : 'كاملة'])));
+    } else {
+      const why = returns?.why === 'points' ? 'أقل من نقطتي قياس' : 'الأسعار اليومية غير متاحة أو غير كافية';
+      p('العائد غير قابل للقياس — ' + why);
+      noteMissing('العائد التاريخي (TWR)', why);
+    }
+    if (performanceReview) {
+      const { monthly, entry, positions, risk, dividendMetrics, drawdown, riskBasis } = performanceReview;
+      h3('التسلسل الشهري ونقاط الرسم البياني');
+      p(mdTable(['الشهر','شراء','بيع','توزيعات','صافي الشراء','رأس المال التراكمي','القيمة','تاريخ اللقطة','مرحّلة'],
+        monthly.map(m => [m.ym, SAR(m.buys), SAR(m.sells), SAR(m.divs), SAR(m.netMove), SAR(m.cumulativeCapital),
+          m.portfolioValue == null ? '—' : SAR(m.portfolioValue), m.snapDate, m.snapIsStale ? 'نعم' : ''])));
+      h3('التسعير عند الدخول');
+      p('قيس ' + entry.rows.length + ' من ' + entry.totalBuys + ' عملية شراء.');
+      p(mdTable(['الرمز','التاريخ','سعر الشراء','سنة المرجع','العادلة','السعر ÷ العادلة'],
+        entry.rows.map(e => [e.tk, e.date, SAR(e.price), e.refYear, SAR(e.fv), PCT(e.ratio * 100)])));
+      h3('بيانات تبويبات الأداء والمخاطر');
+      jsonBlock({ positions, risk, entry, returns, dividendMetrics, drawdown, riskBasis });
     }
     hr();
 
@@ -3729,130 +3830,35 @@ async function exportMonthlyReviewMD() {
     const _fwd         = _computeForwardIncome();
 
     h3('العائد المعدَّل بالمخاطر');
-    {
-      // AUDIT-FIX (2026-08-21): كانت تُحسب هنا بصيغة تسبق إصلاحَي أغسطس 2026 في
-      // صفحة الأداء (تسنية قسرية تحت السنة، RF بلا تحجيم زمني، بلا ترقيق ≥20 يوماً)
-      // وعلى أساس مختلف — مع تصريح نصّي بالمطابقة. الآن تُقرأ من لقطة الصفحة.
-      const rk = perfSnap && perfSnap.risk;
-      if (rk) {
-        const pct = v => (v == null ? '—' : (v * 100).toFixed(1) + '%');
-        // AUDIT-FIX 2026-08-22 (تدقيق خارجي #10): كانت المقاييس تُعرض بلا عدد
-        // مشاهدات. تذبذب على 17 فترة ليس تقديراً بل ضجيج — الخطأ المعياري
-        // للانحراف المعياري ≈ σ÷√(2n)، أي ±17% من القيمة عند n=17 مقابل ±9%
-        // عند n=60. العدد يُعرض دائماً، والتحذير يظهر تحت 30.
-        const _nObs = +perfSnap.points || 0;
-        p('```');
-        p(`أساس القياس                 : ${perfSnap.basisLabel || '—'}`);
-        p(`عدد المشاهدات               : ${_nObs || 'غير مسجَّل'}${_nObs && _nObs < 30 ? `  ⚠️ غير كافٍ إحصائياً — الخطأ المعياري للتذبذب عند n=${_nObs} يقارب ±${(100 / Math.sqrt(2 * _nObs)).toFixed(0)}% من القيمة` : ''}`);
-        p(`${rk.shortSpan ? 'العائد التراكمي (المدة < سنة)' : 'العائد السنوي'}      : ${pct(rk.annReturn)}`);
-        p(`التذبذب ${rk.shortSpan ? 'على المدة' : 'السنوي'}          : ${pct(rk.annVol)}`);
-        p(`تذبذب الهبوط                : ${pct(rk.annDownside)}`);
-        p(`Sharpe  = (العائد−RF)÷التذبذب: ${rk.sharpe == null ? '—' : rk.sharpe.toFixed(2)}`);
-        p(`Sortino = (العائد−RF)÷الهبوط : ${rk.sortino == null ? '—' : rk.sortino.toFixed(2)}`);
-        p(`العائد الخالي من المخاطر RF : ${((perfSnap.riskFree ?? 0.03) * 100).toFixed(0)}% (افتراض مكتوب في الكود)`);
-        p(`أقصى تراجع                  : ${perfSnap.maxDrawdown == null ? '—' : perfSnap.maxDrawdown.toFixed(2) + '%'}`);
-        // AUDIT-FIX 2026-08-22: لقطة أقدم من إضافة العدّادين كانت تطبع «undefined».
-        p(`عدد الفترات المستخدَمة       : ${rk.nReturns ?? 'غير مسجَّل'} (من ${rk.nSnaps ?? 'غير مسجَّل'} نقطة)`);
-        p('```');
-        p(`_المصدر: لقطة صفحة الأداء${_snapAge != null ? ` (عمرها ${_snapAge} يوماً)` : ''} — نسخة لا حساب مستقل._`);
-      } else if (perfSnap && perfSnap.riskInsufficient) {
-        // م.20 — البيان الغائب يُعلَن بسببه، لا يُترك «—» بلا تفسير. اللقطة
-        // تحمل الآن عدد الفترات والحدّ، فيُقال للمالك متى يصير الرقم قابلاً
-        // للحساب بدل أن يظنّ أن الصفحة عطلانة.
-        const ri = perfSnap.riskInsufficient;
-        p('```');
-        p(`أساس القياس                 : ${perfSnap.basisLabel || '—'}`);
-        p(`فترات العائد المتاحة        : ${ri.nReturns ?? '—'} (الحدّ الأدنى ${ri.min ?? 12})`);
-        p('```');
-        p(`⚠️ **لم تُحسب** — دون ${ri.min ?? 12} فترة عائد يقيس الرقم عنقود تقلّب واحداً ` +
-          `لا تقلّب محفظتك، فالتقدير يُعلَن ولا يُصطنع (م.20). تُستكمل تلقائياً ` +
-          `مع تراكم القراءات.`);
-      } else {
-        _snapNote('التذبذب وشارب وسورتينو وأقصى التراجع');
-      }
+    const risk = performanceReview?.risk;
+    const drawdown = performanceReview?.drawdown;
+    if (performanceReview) p('أساس القياس: ' + performanceReview.riskBasis + '.');
+    if (drawdown) p('أقصى تراجع: ' + PCT(drawdown.maxDD)
+      + (drawdown.ddPeakDate ? ' من ' + drawdown.ddPeakDate + ' إلى ' + drawdown.ddTroughDate : ''));
+    if (risk && !risk.insufficient) {
+      p(mdTable(['المقياس','القيمة'], [
+        ['عدد فترات العائد', risk.nReturns],
+        [risk.shortSpan ? 'العائد التراكمي' : 'العائد السنوي', PCT(risk.annReturn * 100)],
+        ['التذبذب', PCT(risk.annVol * 100)],
+        ['تذبذب الهبوط', PCT(risk.annDownside * 100)],
+        ['شارب', risk.sharpe == null ? '—' : N(risk.sharpe)],
+        ['سورتينو', risk.sortino == null ? '—' : N(risk.sortino)],
+      ]));
+    } else {
+      p(risk?.insufficient ? 'فترات القياس غير كافية: ' + risk.nReturns : 'بيانات المخاطر غير كافية أو تعذّر حسابها.');
     }
     hr();
 
-    // ════════════════════════════════════════════════════════
-    // 31. التدقيق السلوكي (Behavioral Audit)
-    // ════════════════════════════════════════════════════════
     book('B');
     await tick('التدقيق السلوكي');
     h2('31. التدقيق السلوكي — انضباط قراراتك');
-    p('يحلّل صفقاتك المُغلقة (المُصفّاة بالكامل) لكشف الأنماط النفسية: هل تُمسك بخاسريك؟ هل تُتاجر بإفراط؟');
-    p('_⚠️ **ليس مطابقاً لتبويب «تحليل السلوك» في صفحة الأداء** — كان يُصرَّح بذلك خطأً. الصفحة تستبعد الصفقات ناقصة التاريخ وتُعلن عددها، وتحجب تشخيص «نفور من الخسارة» دون 8 صفقات وتعرض فاصل ثقة، وتحتسب المنح في وتيرة التداول. هذا القسم أبسط منه — اعتمد الصفحة عند التعارض._');
-    {
-      // بناء الصفقات المغلقة: رمز بِيع بالكامل (الأسهم المتبقية ≈ 0)
-      const byTk = {};
-      transactions.forEach(t => {
-        const e = byTk[t.ticker] || (byTk[t.ticker] = { buyShares: 0, buyCost: 0, sellShares: 0, sellRev: 0, grantShares: 0, name: '', firstBuy: null, lastSell: null });
-        e.name = e.name || t.name || '';
-        if (t.type === 'buy')   { e.buyShares += +t.shares; e.buyCost += +t.total; if (t.date && (!e.firstBuy || t.date < e.firstBuy)) e.firstBuy = t.date; }
-        if (t.type === 'grant') { e.grantShares += +t.shares; }
-        if (t.type === 'sell')  { e.sellShares += +t.shares; e.sellRev += +t.total; if (t.date && (!e.lastSell || t.date > e.lastSell)) e.lastSell = t.date; }
-      });
-      const divByTk = {};
-      dividends.forEach(d => { divByTk[d.ticker] = (divByTk[d.ticker] || 0) + +d.amount; });
-
-      const closed = [];
-      Object.entries(byTk).forEach(([tk, e]) => {
-        const remain = e.buyShares + e.grantShares - e.sellShares;
-        if (e.sellShares > 0 && Math.abs(remain) < 0.001 && e.buyShares > 0) {
-          const avgCost = e.buyCost / e.buyShares;
-          const realizedPnL = e.sellRev - avgCost * e.sellShares;
-          const divTotal = divByTk[tk] || 0;
-          const totalReturn = realizedPnL + divTotal;
-          const holdDays = (e.firstBuy && e.lastSell) ? (parseDateLocal(e.lastSell) - parseDateLocal(e.firstBuy)) / 86400000 : 0;
-          closed.push({ tk, name: e.name, realizedPnL, divTotal, totalReturn, holdDays });
-        }
-      });
-
-      if (!closed.length) {
-        p('_لا توجد صفقات مُغلقة بالكامل بعد — التدقيق السلوكي يحتاج مراكز بِيعت كلياً._');
-      } else {
-        const winners = closed.filter(p => p.totalReturn > 0);
-        const losers  = closed.filter(p => p.totalReturn <= 0);
-        const winRate = closed.length ? winners.length / closed.length * 100 : 0;
-        const totalGains = winners.reduce((s, p) => s + p.totalReturn, 0);
-        const totalLosses = Math.abs(losers.reduce((s, p) => s + p.totalReturn, 0));
-        const profitFactor = totalLosses > 0 ? totalGains / totalLosses : (totalGains > 0 ? Infinity : 0);
-        const avgHoldW = winners.length ? winners.reduce((s, p) => s + p.holdDays, 0) / winners.length : 0;
-        const avgHoldL = losers.length ? losers.reduce((s, p) => s + p.holdDays, 0) / losers.length : 0;
-        const avgWin = winners.length ? totalGains / winners.length : 0;
-        const avgLoss = losers.length ? totalLosses / losers.length : 0;
-        const riskReward = avgLoss > 0 ? avgWin / avgLoss : null;
-        const firstBuy = transactions.filter(t => t.type === 'buy' && t.date).map(t => t.date).sort()[0];
-        const monthsActive = firstBuy ? Math.max(1, (new Date() - parseDateLocal(firstBuy)) / (30.44 * 86400000)) : 1;
-        const tradesPerMonth = (transactions.filter(t => t.type === 'buy').length + transactions.filter(t => t.type === 'sell').length) / monthsActive;
-        const fmtDays = d => d >= 365 ? `${(d / 365).toFixed(1)} سنة` : d >= 30 ? `${Math.round(d / 30)} شهر` : `${Math.round(d)} يوم`;
-
-        p('```');
-        p(`عدد الصفقات المغلقة        : ${closed.length}  (${winners.length} رابحة · ${losers.length} خاسرة)`);
-        p(`معدل الربح (Win Rate)      : ${winRate.toFixed(1)}%  ${winRate >= 60 ? '✅ ممتاز' : winRate >= 40 ? '🟡 معقول' : '⚠️ منخفض'}`);
-        p(`Profit Factor             : ${profitFactor === Infinity ? '∞ (لا خسائر)' : profitFactor.toFixed(2)}  ${profitFactor >= 2 ? '✅' : profitFactor >= 1 ? '🟡' : '⚠️'}  ← ربح كل ريال خسارة`);
-        p(`متوسط احتفاظ الرابحة       : ${fmtDays(avgHoldW)}`);
-        p(`متوسط احتفاظ الخاسرة       : ${fmtDays(avgHoldL)}`);
-        p(`Risk/Reward (ربح÷خسارة)    : ${riskReward == null ? '—' : riskReward.toFixed(2) + '×'}  ${riskReward >= 1.5 ? '✅' : riskReward >= 1 ? '🟡' : '⚠️'}`);
-        p(`وتيرة التداول             : ${tradesPerMonth.toFixed(1)} صفقة/شهر  ${tradesPerMonth > 8 ? '⚠️ مرتفع' : tradesPerMonth > 4 ? '🟡 متوسط' : '✅ منضبط'}`);
-        p('```');
-        // تشخيص النفور من الخسارة
-        if (avgHoldW > 0 && avgHoldL > avgHoldW * 1.3) {
-          p(`> ⚠️ **نفور من الخسارة (Loss Aversion):** تُمسك بخاسريك ${(avgHoldL / avgHoldW).toFixed(1)}× أطول من رابحيك — نمط سلوكي شائع ومكلف.`);
-        } else if (avgHoldL > 0 && avgHoldW > avgHoldL * 1.3) {
-          p(`> ✅ **نمط صحي:** تُمسك برابحيك أطول من خاسريك — "دع أرباحك تجري واقطع خسائرك".`);
-        }
-
-        // أفضل / أسوأ 3
-        const byRet = [...closed].sort((a, b) => b.totalReturn - a.totalReturn);
-        h3('أفضل 3 صفقات مغلقة');
-        p(mdTable(['الرمز', 'الاسم', 'إجمالي العائد', 'مدة الاحتفاظ'],
-          byRet.slice(0, 3).map(r => [r.tk, r.name || '—', (r.totalReturn >= 0 ? '+' : '') + SAR(r.totalReturn), fmtDays(r.holdDays)])));
-        if (byRet.length > 3) {
-          h3('أسوأ 3 صفقات مغلقة');
-          p(mdTable(['الرمز', 'الاسم', 'إجمالي العائد', 'مدة الاحتفاظ'],
-            byRet.slice(-3).reverse().map(r => [r.tk, r.name || '—', (r.totalReturn >= 0 ? '+' : '') + SAR(r.totalReturn), fmtDays(r.holdDays)])));
-        }
-      }
+    const behavioral = performanceReview?.behavioral;
+    if (behavioral?.n >= 2) {
+      p(behavioral.sampleLabel);
+      for (const diagnostic of behavioral.diagnostics) p('- ' + diagnostic.text);
+      jsonBlock(behavioral);
+    } else {
+      p(behavioral ? 'يحتاج التحليل مركزين مغلقين على الأقل.' : 'تعذّر حساب التحليل السلوكي.');
     }
     hr();
 
@@ -4062,19 +4068,28 @@ async function exportMonthlyReviewMD() {
     book('B');
     await tick('أداء التوزيعات المتقدم');
     h2('33. أداء التوزيعات المتقدم');
+    if (dividendReview) {
+      h3('جودة التوزيعات حسب صفحة الأرباح الموزعة');
+      p(mdTable(['الرمز','الاسم','الدرجة من 100','الاستمرارية','النمو','الثبات','الدفعات المقيسة','الدفعات المسجّلة'],
+        dividendReview.quality.map(d => [d.ticker, d.name, d.totalScore, d.continuityScore,
+          d.growthScore, d.volatilityScore, d.scoredCount, d.recordedCount])));
+      jsonBlock(dividendReview);
+    }
+    h3('تاريخ توزيعات الشركات من إيداعات تداول');
+    if (typeof TADAWUL_DATA !== 'undefined' && typeof tdDpsSeries === 'function') {
+      const official = Object.keys(TADAWUL_DATA).map(ticker => ({
+        ticker, series: tdDpsSeries(ticker), growth: tdDpsGrowth(ticker), source: TADAWUL_DATA[ticker],
+      }));
+      p(mdTable(['الرمز','السنة','التوزيع للسهم'], official.flatMap(company =>
+        company.series.map(year => [company.ticker, year.year, year.dps]))));
+      jsonBlock(official);
+    } else {
+      noteMissing('إيداعات تداول', 'ملف البيانات الرسمي المضمّن لم يُحمّل.');
+    }
     {
       const divROI = _totalBuys > 0 ? _totalDiv / _totalBuys * 100 : 0;
       const breakEvenYrs = _fwd.total > 0 ? _totalCost / _fwd.total : null;
-      const totalPnL = (_totalMkt - _totalCost) + (() => {
-        // ر/خ محقق (نفس منطق القسم 10)
-        const m = {};
-        transactions.forEach(t => {
-          const e = m[t.ticker] || (m[t.ticker] = { bs: 0, bc: 0, sr: 0, ss: 0 });
-          if (t.type === 'buy' || t.type === 'grant') { e.bc += +t.total; e.bs += +t.shares; }
-          if (t.type === 'sell') { e.sr += +t.total; e.ss += +t.shares; }
-        });
-        return Object.values(m).reduce((s, v) => v.bs < 0.001 ? s : s + v.sr - (v.bc / v.bs) * v.ss, 0);
-      })();
+      const totalPnL = (_totalMkt - _totalCost) + realizedNow;
       // AUDIT-FIX (2026-08-21): البسط كان يُسقط التوزيعات المستلمة بينما «كفاءة
       // رأس المال» في صفحة الأداء تستخدم totalReturn الذي يشملها (performance.js:1219)،
       // فيظهر رقمان مختلفان لنفس المفهوم — والوسم يقول «إجمالي الأرباح» رغم إسقاطها.
@@ -4257,10 +4272,15 @@ async function exportMonthlyReviewMD() {
     // ════════════════════════════════════════════════════════
     book('C');
     await tick('خطط التوقعات');
-    h2('35. خطط التوقعات المحفوظة (Forecast Plans)');
+    h2('35. الرؤية المستقبلية وخطط التوقعات المحفوظة');
+    if (forecastReview?.current) {
+      h3('إسقاط المحفظة الحالي');
+      p('حُسب من بيانات التصدير بمحرك الرؤية المستقبلية. يضم مسارات السيناريوهات ومحاكاة مونت كارلو بافتراض تضخم 2.5% وقصّ توزيعات معتدل وبدون سحب افتراضي.');
+      jsonBlock(forecastReview.current);
+    }
     p('خطط الضخ المحفوظة من صفحة «التوقعات». الخطة المجمّدة (schemaVersion ≥ 2) تحمل مسار الإسقاط السنوي كاملاً وسياق البيانات وقت الحفظ، فتُعرض كما حُفظت بلا إعادة حساب.');
     {
-      const plans = await syncedGet('forecast_plans_v1', []);
+      const plans = forecastPlans;
       if (Array.isArray(plans) && plans.length) {
         p(`**عدد الخطط المحفوظة:** ${plans.length}`);
 
@@ -4319,7 +4339,14 @@ async function exportMonthlyReviewMD() {
               ])
             ));
           } else {
-            p('_لا مسار إسقاط محفوظ لهذه الخطة (خطة قديمة قبل الإصدار 2) — تحتاج إعادة حساب حيّ من صفحة التوقعات._');
+            p('_لا مسار إسقاط محفوظ لهذه الخطة القديمة._');
+          }
+          const simulation = forecastReview?.saved[i];
+          if (simulation?.monteCarlo) {
+            p('**محاكاة مونت كارلو من مدخلات الخطة** بإعداد قصّ التوزيع المعتدل وبدون سحوبات. هذه محاكاة جديدة وقت التصدير.');
+            jsonBlock(simulation);
+          } else if (simulation?.unavailable) {
+            noteMissing('محاكاة خطة ' + (i + 1), simulation.unavailable);
           }
 
           if (pl.context && typeof pl.context === 'object') {
@@ -4494,12 +4521,12 @@ async function exportMonthlyReviewMD() {
 
       // ⑤ المشغّلات الثابتة
       {
-        const snapC = await syncedGet('decision_engine_snapshot_v1', null);
+        const snapC = decisionForReport;
         const trg   = snapC?.fixedTriggers || [];
         if (!snapC) {
           addCheck('المشغّلات الثابتة (Fixed Triggers) — أولوية عليا', '§1 و§4 الفلتر 5', '⚠️ غير قابل للفحص',
-            'لا لقطة محفوظة لمحرّك القرار. افتح صفحة «محرّك القرار» مرة ثم أعد التصدير.');
-          noteMissing('لقطة محرّك القرار', 'لم تُحفظ بعد — الفلاتر والمشغّلات غير مفحوصة آلياً.');
+            'تعذّر حساب محرّك القرار وقت التصدير. راجع حالة المصادر.');
+          noteMissing('المشغّلات الثابتة', 'حساب محرّك القرار غير متاح.');
         } else if (!trg.length) {
           addCheck('المشغّلات الثابتة (Fixed Triggers)', '§1', '✅ ممتثل (لا مشغّلات مُعرَّفة)',
             'لم يُعرّف المالك أي trigger ثابت — لا شيء يُطبَّق أو يُخالَف.');
@@ -4626,7 +4653,7 @@ async function exportMonthlyReviewMD() {
       const actions = [];
       const addAct = (prio, label, what, why) => actions.push({ prio, label, what, why });
 
-      const snapD = await syncedGet('decision_engine_snapshot_v1', null);
+      const snapD = decisionForReport;
       const gm2   = _totalMkt;
 
       // أولوية 0 — قرارك الصريح بالخروج (هدف صفر أو مهمة تصفية)
@@ -4726,7 +4753,7 @@ async function exportMonthlyReviewMD() {
 
         if (!snapD) addAct(6, '⚙️ تشغيل محرّك القرار',
           'افتح صفحة «محرّك القرار» مرة واحدة',
-          'لا لقطة محفوظة — الفلاتر 1–5 لم تُشغَّل على البيانات الحالية، فلا يمكن إصدار قرارات مربوطة بقاعدة.');
+          'تعذّر تشغيل محرّك القرار على البيانات الحالية، فلا يمكن إصدار قرارات مربوطة بقاعدة.');
 
         const vhD = await syncedGet('valuation_history_v1', []);
         const _vTkD = v => String((v && (v.inputs?.ticker ?? v.ticker ?? v.symbol)) || '').trim().toUpperCase();
@@ -4774,26 +4801,14 @@ async function exportMonthlyReviewMD() {
     // ════════════════════════════════════════════════════════
     book('D');
     await tick('البيانات الخام');
-    h2('38. البيانات الخام الكاملة — كل صف وكل عمود');
-    p('نسخة حرفية من كل جدول في قاعدة البيانات كما هو، بكل أعمدته بلا انتقاء وبلا عيّنة. الهدف: أي رقم في التطبيق يمكن تتبّعه إلى مصدره هنا. العمود `user_id` محذوف (قيمة واحدة مكرَّرة، بلا فائدة تحليلية).');
+    h2('38. البيانات الخام وملحق المراجعة');
+    p('الصفوف المقروءة بقيم JSON الأصلية، بما فيها المرفقات بترميزها الأصلي. حالة كل مصدر في جرد القراءة.');
     {
       const dumpTable = (label, rows, note) => {
-        h3(`${label} — ${Array.isArray(rows) ? rows.length : 0} صف`);
+        h3(label + ' — ' + rows.length + ' صف');
         if (note) p(note);
-        if (!Array.isArray(rows) || !rows.length) { p('_لا صفوف._'); return; }
-        const keys = [...new Set(rows.flatMap(r => Object.keys(r || {})))].filter(k => k !== 'user_id');
-        if (!keys.length) { p('_لا أعمدة._'); return; }
-        p(mdTable(keys, rows.map(r => keys.map(k => {
-          const v = (r || {})[k];
-          if (v == null) return '—';
-          if (typeof v === 'object') {
-            const j = JSON.stringify(v);
-            return j.length > 300 ? j.slice(0, 300) + '…(مقتطع)' : j;
-          }
-          const s = String(v);
-          // الحقول الثنائية الضخمة (مرفقات base64) تُختصر — يُعلَن الاختصار
-          return s.length > 300 ? `${s.slice(0, 120)}…(${s.length} حرفاً — مقتطع)` : s;
-        }))));
+        if (rows.length) jsonBlock(rows);
+        else p('_لا صفوف متاحة. حالة المصدر في جرد القراءة._');
       };
 
       dumpTable('holdings — الحيازات', holdings);
@@ -4812,33 +4827,35 @@ async function exportMonthlyReviewMD() {
       dumpTable('review_log — دفتر المراجعة', reviewLog);
       dumpTable('portfolio_cash — النقد غير المستثمر', portfolioCashRows);
       dumpTable('review_log_attachments — مرفقات المراجعة', reviewAttachments,
-        'محتوى الملفات الثنائية (base64) مقتطع عمداً — يبقى في النسخة الاحتياطية لا في التقرير.');
-
-      // AUDIT-FIX 2026-08-21 (#19): كان العنوان يَعِد بـ«كل جدول في قاعدة البيانات»
-      // ويطبع 16 من 19 — الثلاثة الغائبة (user_settings, support_tickets,
-      // user_profiles) هي بالذات التي تحمل إعدادات المالك وحسابه. تُطبع الآن،
-      // ويُطبع بعدها جرد يقارن ما طُبع بـTABLES فلا يعود الادّعاء بلا إثبات.
+        'المرفقات الثنائية تحتاج إلى فك الترميز لقراءتها كمستندات.');
+      const readableAttachments = [];
+      for (const attachment of reviewAttachments) {
+        const content = typeof attachment.content === 'string' ? attachment.content : '';
+        const textData = content.match(/^data:(?:text\/[^;,]+|application\/(?:json|xml|csv))(?:;charset=[^;,]+)?;base64,(.+)$/is);
+        if (!textData) continue;
+        try {
+          const bytes = Uint8Array.from(atob(textData[1]), char => char.charCodeAt(0));
+          readableAttachments.push({ id: attachment.id, name: attachment.filename,
+            text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) });
+        } catch {
+          noteMissing('النص المقروء للمرفق ' + attachment.filename, 'تعذّر فك ترميز النص. المحتوى الأصلي محفوظ.');
+        }
+      }
+      if (readableAttachments.length) {
+        h3('نصوص المرفقات المقروءة');
+        jsonBlock(readableAttachments);
+      }
       {
-        const _extra = await Promise.all([
-          fetchTable('user_settings').catch(() => null),
-          fetchTable('support_tickets').catch(() => null),
-          fetchTable('user_profiles').catch(() => null),
-        ]);
-        const _lbl = ['user_settings — الإعدادات المتزامنة', 'support_tickets — تذاكر الدعم', 'user_profiles — ملف الحساب'];
-        _extra.forEach((rows, i) => {
-          if (rows == null) { h3(`${_lbl[i]} — تعذّرت القراءة`); p('_منعت RLS قراءة هذا الجدول أو فشلت الشبكة — يُعلَن ولا يُكتم (§8)._'); return; }
-          dumpTable(_lbl[i], rows, i === 0 ? 'قيم JSON الطويلة مقتطعة عند 300 حرف — النسخة الاحتياطية تحفظها كاملة.' : '');
-        });
-
-        h3('جرد الاكتمال — ما طُبع مقابل قائمة الجداول المعتمدة');
-        const _dumped = new Set(['holdings','transactions','dividends','cashflow_entries','net_worth_snapshots',
+        const listed = new Set(['holdings','transactions','dividends','cashflow_entries','net_worth_snapshots',
           'nw_assets','nw_liabilities','real_estate','stock_targets','sector_targets','watchlist',
-          'portfolio_tasks','user_stocks','review_log','portfolio_cash','review_log_attachments',
-          'user_settings','support_tickets','user_profiles']);
-        const _notDumped = TABLES.filter(t => !_dumped.has(t));
-        p(_notDumped.length
-          ? `⚠️ **${_notDumped.length}** جدولاً في TABLES لم يُطبع هنا: \`${_notDumped.join('`، `')}\` — العنوان يَعِد بالكل، فالفرق يُعلَن.`
-          : `✅ كل الـ **${TABLES.length}** جدولاً في قائمة النسخ الاحتياطي مطبوعة أعلاه.`);
+          'portfolio_tasks','user_stocks','review_log','portfolio_cash','review_log_attachments']);
+        for (const table of TABLES) {
+          if (!listed.has(table) && sourceRows.has(table)) dumpTable(table, sourceRows.get(table));
+        }
+        h3('جرد الاكتمال — حالة قراءة كل جدول');
+        p(mdTable(['الجدول','الصفوف المصدّرة','الحالة'], TABLES.map(table => [
+          table, sourceRows.has(table) ? sourceRows.get(table).length : '—', sourceErrors.get(table) || 'قُرئ',
+        ])));
 
         const _det = await detectUnlistedTables();
         if (!_det.ok) {
@@ -4852,22 +4869,7 @@ async function exportMonthlyReviewMD() {
       }
 
       h3('سجل القيمة العادلة الخام (valuation_history_v1)');
-      {
-        const vhRaw = await syncedGet('valuation_history_v1', []);
-        if (Array.isArray(vhRaw) && vhRaw.length) {
-          p(`عدد التقييمات المسجّلة: **${vhRaw.length}**. كل مدخلات كل نموذج كما حُفظت.`);
-          const vk = [...new Set(vhRaw.flatMap(v => Object.keys(v || {})))];
-          p(mdTable(vk, vhRaw.map(v => vk.map(k => {
-            const x = (v || {})[k];
-            if (x == null) return '—';
-            if (typeof x === 'object') { const j = JSON.stringify(x); return j.length > 400 ? j.slice(0, 400) + '…' : j; }
-            const s = String(x);
-            return s.length > 400 ? s.slice(0, 400) + '…' : s;
-          }))));
-        } else {
-          p('_لا سجل تقييمات محفوظ._');
-        }
-      }
+      jsonBlock(valuations);
 
       h3('تاريخ مؤشر تاسي الخام (كل نقطة مسجّلة)');
       {
@@ -4884,34 +4886,10 @@ async function exportMonthlyReviewMD() {
         }
       }
 
-      h3('الإعدادات المتزامنة الخام (user_settings)');
-      {
-        const rawKeys = [
-          ['retirement_goal_v1', retGoal], ['salary_planner_v1', salaryData],
-          ['sukuk_planner_v1', sukukData], ['life_goals_v1', lifeGoals],
-        ];
-        rawKeys.forEach(([k, v]) => {
-          p(`**${k}:**`);
-          p('```json');
-          try {
-            const j = JSON.stringify(v, null, 2);
-            p(j.length > 20000 ? j.slice(0, 20000) + '\n…(مقتطع — راجع النسخة الاحتياطية للكامل)' : j);
-          } catch { p('(تعذّرت السلسلة إلى JSON)'); }
-          p('```');
-        });
-      }
     }
     hr();
 
-    // ════════════════════════════════════════════════════════
-    // 39. طبقة الذكاء ومدخلات القرار المحفوظة
-    // ADDED 2026-08-21: خمسة مفاتيح في user_settings كانت **صفر تغطية** في هذا
-    // التقرير رغم أنها تحمل قرارات ومدخلات فعلية: نيّة التصفية، الأساسيات
-    // المجلوبة آلياً، مرصد السعر وكشف التجزئة، سجل قياس الموثوقية، والأسعار
-    // التاريخية. النسخة الاحتياطية كانت تحفظها (تُصدَّر ضمن user_settings كاملاً)
-    // لكن التقرير لم يكن يشرحها — فالبيانات موجودة والمعنى غائب.
-    // ════════════════════════════════════════════════════════
-    book('A');
+    book('B');
     await tick('طبقة الذكاء');
     h2('39. طبقة الذكاء ومدخلات القرار المحفوظة');
     p('هذه المفاتيح تُغذّي محرّك القرار وطبقة الذكاء فوقه. كلها في جدول `user_settings` وتدخل النسخة الاحتياطية كاملةً، لكنها لا تُقرأ من الجداول العادية فتُشرح هنا صراحةً.');
@@ -5017,7 +4995,7 @@ async function exportMonthlyReviewMD() {
       // ⑤ الأسعار التاريخية
       h3('39.5 تغطية الأسعار التاريخية (price_history_v1)');
       const _ph = await syncedGet('price_history_v1', null);
-      p('الإغلاقات اليومية لكل رمز مملوك. عليها يُبنى خطّ المحفظة اليومي في صفحة الأداء بدل اللقطات الشهرية. **الصفوف الخام لا تُطبع هنا** (عشرات الآلاف من النقاط) — تُحفظ كاملةً في النسخة الاحتياطية، ويُطبع هنا مدى التغطية فقط.');
+      p('الإغلاقات اليومية لكل رمز مملوك. النقاط الأصلية الكاملة موجودة في ملحق الإعدادات المقروءة.');
       if (_ph && _ph.bySymbol && Object.keys(_ph.bySymbol).length) {
         const _phRows = Object.entries(_ph.bySymbol).map(([tk, v]) => {
           const arr = (v && Array.isArray(v.p)) ? v.p : [];
@@ -5152,9 +5130,21 @@ async function exportMonthlyReviewMD() {
     hr();
 
     // ════════════════════════════════════════════════════════
-    // تجميع التقارير الأربعة وتنزيلها
+    // تجميع التقرير وتنزيله
     // ════════════════════════════════════════════════════════
-    await tick('تجميع الملفات');
+    book('D');
+    h2('ملحق البيانات والإعدادات المستخدمة في الحسابات');
+    p(mdTable(['المصدر','القراءة','آخر تحديث مسجّل'], [...settingSources].map(([key, setting]) =>
+      [key, setting.source === 'user_settings' ? 'قاعدة البيانات' : setting.source === 'device' ? 'نسخة هذا الجهاز' : 'قيمة غير محفوظة', setting.updatedAt])));
+    jsonBlock(Object.fromEntries([...settingSources]
+      .filter(([, setting]) => setting.source !== 'missing' && setting.source !== 'user_settings')
+      .map(([key, setting]) => [key, setting.value])));
+    if (decisionReview) jsonBlock(decisionReview);
+    if (constitutionText) {
+      h2('النص المرجعي لدستور المحفظة — إصدار ' + CONST_VERSION);
+      jsonBlock({ source: 'CLAUDE.md', version: CONST_VERSION, text: constitutionText });
+    }
+    await tick('تجميع التقرير');
 
     // ── قسم افتتاحي: الحالة في سطور (يُبنى الآن لأنه يحتاج كل الحسابات) ──
     const AT_A_GLANCE = [];
@@ -5162,15 +5152,6 @@ async function exportMonthlyReviewMD() {
       const g = t => AT_A_GLANCE.push(t + '\n');
       const _liabNow    = _nwCurrent.totalLiabilities;
       const netWorthNow = _nwCurrent.netWorth;
-      const realizedNow = (() => {
-        const m = {};
-        transactions.forEach(t => {
-          const e = m[t.ticker] || (m[t.ticker] = { bs: 0, bc: 0, sr: 0, ss: 0 });
-          if (t.type === 'buy' || t.type === 'grant') { e.bc += +t.total; e.bs += +t.shares; }
-          if (t.type === 'sell') { e.sr += +t.total; e.ss += +t.shares; }
-        });
-        return Object.values(m).reduce((s, v) => v.bs < 0.001 ? s : s + v.sr - (v.bc / v.bs) * v.ss, 0);
-      })();
       const unrealNow  = _totalMkt - _totalCost;
       const fwdMonthly = (_fwd?.total || 0) / 12;
       const goalM      = +retGoal.monthly || 0;
@@ -5181,7 +5162,7 @@ async function exportMonthlyReviewMD() {
       const rows = [];
       const row = (k, v, m) => rows.push([k, v, m]);
       row('عدد الأسهم المملوكة', String(holdings.length),
-          holdings.length < 15 ? 'دون الحد الأدنى الدستوري 15' : holdings.length > 20 ? 'فوق السقف الدستوري 20' : 'داخل النطاق 18–25 ✅');
+          `النطاق الأساسي وفق م.29 هو ${SIZE_MIN}–${SIZE_MAX} سهمًا`);
       row('القيمة السوقية للأسهم', SAR(_totalMkt) + ' ر.س', 'ما تساويه حيازاتك اليوم بأسعارك المُدخَلة');
       row('تكلفة الحيازات', SAR(_totalCost) + ' ر.س', 'ما دفعته فعلاً مقابل ما تملكه الآن');
       row('ربح/خسارة ورقية', (unrealNow >= 0 ? '+' : '') + SAR(unrealNow) + ' ر.س',
@@ -5213,98 +5194,54 @@ async function exportMonthlyReviewMD() {
         g(mdTable(['المصدر', 'لماذا تعذّر', 'الأثر'],
           missingSources.map(m => [m.name, m.why, 'أي تحليل يعتمد عليه يظهر «غير متوفر» ولا يُقدَّر'])));
       } else {
-        g('✅ **لا مصدر متعذّر.** كل مصادر البيانات المتاحة أُدرجت في هذه التقارير.\n');
+        g('لم يسجّل التصدير فجوة في المصادر المفحوصة. راجع التغطية والتواريخ لكل قسم.\n');
       }
-      g('\n**ملاحظة على الحدود:** الجداول تُجلب بترقيم صفحات 1000 صف/دفعة (`fetchAllRows`)، فلا اقتطاع صامت مهما كبر الجدول. القيم الثنائية الضخمة (مرفقات base64) تُقتطع في §38 عمداً — الكامل في النسخة الاحتياطية.\n');
+      g('\nالتقرير يغطي بيانات التطبيق المحفوظة وقت التصدير. التقارير الخارجية غير المحفوظة، ومخرجات الحاسبات التي لم تُحفظ، تُراجع عند توفر مدخلاتها.\n');
     }
 
     // ── بناء ملف كل تقرير ──
-    const stamp    = `${MONTHS[today.getMonth()]} ${today.getFullYear()}`;
-    const bookList = Object.values(BOOKS);
-    const files    = [];
-
-    for (const b of bookList) {
-      const head = [];
-      head.push(`# ${b.title} — محفظة ثروة\n`);
-      head.push(`> **الجزء ${b.key} من ${bookList.length}** — ${b.desc}\n`);
-      head.push(`**تاريخ التصدير:** ${dateStr}  `);
-      head.push(`**المستخدم:** ${user.email}  `);
-      head.push(`**الفترة المراجَعة:** ${stamp}\n`);
-      head.push('**سلسلة التقارير الكاملة — كلها تُقرأ معاً:**\n');
-      bookList.forEach(x => {
-        head.push(`- ${x.key === b.key ? '**➤ ' : ''}الجزء ${x.key}: ${x.title}${x.key === b.key ? ' (هذا الملف)**' : ''} — \`tharwa_${x.file}_${dateStr}.md\` — ${x.desc}`);
-      });
-      head.push('\n---\n');
-
-      // الحالة في سطور — في مقدمة الجزء A فقط
-      if (b.key === 'A') {
-        head.push('\n<a id="at-a-glance"></a>\n');
-        head.push('## 📊 الحالة في سطور\n');
-        head.push('خلاصة تنفيذية لكل ما يهم في جدول واحد. التفاصيل والبراهين في الأقسام المرقّمة.\n');
-        head.push(...AT_A_GLANCE);
-        head.push('\n---\n');
-      }
-
-      // دليل القراءة
-      head.push('\n<a id="reading-guide"></a>\n');
-      head.push('## 🔍 دليل القراءة\n');
-      head.push('هذه التقارير تحتوي كامل بيانات المحفظة الشخصية. مصمَّمة لتُقرأ مباشرةً — بشرياً أو بنموذج ذكاء اصطناعي — بلا حاجة لفتح التطبيق.\n');
-      head.push(...READING_GUIDE);
-      head.push('\n---\n');
-
-      // الفهرس
-      head.push('\n<a id="toc"></a>\n');
-      head.push('## 📑 فهرس هذا الجزء\n');
-      if (b.key === 'A') head.push('- [📊 الحالة في سطور](#at-a-glance)');
-      head.push('- [🔍 دليل القراءة](#reading-guide)');
-      b.toc.forEach(e => head.push(`${e.lvl === 3 ? '  - ' : '- '}[${e.t}](#${e.a})`));
-      head.push('- [⚠️ المصادر المتعذّرة وفجوات البيانات](#missing-sources)');
-      head.push('\n---\n');
-
-      const tail = [];
-      tail.push(...MISSING_BLOCK);
-      tail.push('\n---\n');
-      tail.push(`_الجزء ${b.key} من ${bookList.length} — تم توليده تلقائياً من تطبيق ثروة، مفكرة حسابية شخصية._`);
-      tail.push('_الأرقام تعكس البيانات المُدخَّلة يدوياً ولا تمثّل توصيات استثمارية._');
-      tail.push(`_للصورة الكاملة اقرأ الأجزاء الأربعة معاً: ${bookList.map(x => x.key).join(' + ')}._`);
-
-      const text = head.concat(b.lines, tail).join('\n');
-      files.push({ name: `tharwa_${b.file}_${dateStr}.md`, text, book: b });
-      b.lines.length = 0;   // تحرير الذاكرة فور التجميع
-    }
-
-    // ── تنزيل الملفات الأربعة تباعاً ──
-    let grandLines = 0, grandBytes = 0;
-    const parts = [];
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      const nLines = f.text.split('\n').length;
-      const nBytes = new Blob([f.text]).size;
-      grandLines += nLines; grandBytes += nBytes;
-      parts.push(`${f.book.key}: ${nLines.toLocaleString('en-US')} سطر`);
-
-      setStatus('md-export-status', 'info', `جارٍ تنزيل الجزء ${f.book.key} (${i + 1}/${files.length})…`);
-      const blob = new Blob([f.text], { type: 'text/markdown;charset=utf-8' });
-      const url  = URL.createObjectURL(blob);
-      const a    = document.createElement('a');
-      a.href = url; a.download = f.name;
-      document.body.appendChild(a); a.click();
+    const books = Object.values(BOOKS);
+    const header = [
+      '# تقرير مراجعة محفظة ثروة',
+      '',
+      '**وقت التصدير:** ' + today.toISOString(),
+      '',
+      missingSources.length ? '**التغطية جزئية لبعض المصادر.** راجع [حالة المصادر](#missing-sources) قبل الاعتماد على النتائج.' : '',
+      '',
+      '## الحالة في سطور',
+      ...AT_A_GLANCE,
+      '## فهرس التقرير',
+      ...books.flatMap(book => ['- **' + book.title + '**',
+        ...book.toc.map(e => '  '.repeat(e.lvl - 1) + '- [' + e.t + '](#' + e.a + ')')]),
+      '- [حالة المصادر](#missing-sources)',
+      '',
+      '## دليل القراءة',
+      ...READING_GUIDE,
+    ];
+    const sections = books.flatMap(book => ['\n---\n', '# ' + book.title + '\n', ...book.lines]);
+    const blob = new Blob([header.concat(sections, MISSING_BLOCK).join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'tharwa_portfolio_review_' + dateStr + '.md';
+    document.body.appendChild(a);
+    try { a.click(); }
+    finally {
       document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 100);
-      f.text = '';   // تحرير الذاكرة
-      // مهلة بين التنزيلات — المتصفحات تُسقط التنزيلات المتلاحقة
-      if (i < files.length - 1) await new Promise(r => setTimeout(r, 400));
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-
-    setStatus('md-export-status', 'success',
-      `✓ تم تصدير ${files.length} تقارير — ${grandLines.toLocaleString('en-US')} سطر إجمالاً | ${(grandBytes / 1024).toFixed(1)} KB  (${parts.join(' · ')})`);
-    showToast(`✓ تم تصدير ${files.length} تقارير (${grandLines.toLocaleString('en-US')} سطر)`, 'success');
+    const status = missingSources.length ? 'info' : 'success';
+    const message = missingSources.length
+      ? 'تم تجهيز التقرير مع ' + missingSources.length + ' فجوة موضّحة في حالة المصادر.'
+      : 'تم تجهيز تقرير المراجعة في ملف واحد.';
+    setStatus('md-export-status', status, message);
+    showToast(message, status);
 
   } catch (err) {
     setStatus('md-export-status', 'error', '✗ ' + err.message);
     showToast('فشل التصدير: ' + err.message, 'error');
   } finally {
-    btn.disabled = false; btn.textContent = '📋 تصدير التقارير الأربعة (.md)';
+    btn.disabled = false; btn.textContent = '📋 تصدير تقرير المراجعة (.md)';
   }
 }
 

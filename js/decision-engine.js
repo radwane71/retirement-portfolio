@@ -70,7 +70,7 @@ const SPLIT_RATIOS = [
   { r: 1 / 4, label: '1:4' }, { r: 1 / 5, label: '1:5' }, { r: 1 / 10, label: '1:10' },
 ];
 
-function buildPriceAlerts() {
+function buildPriceAlerts(persist = true) {
   priceAlerts = {};
   const today = new Date().toISOString().slice(0, 10);
   const next = {};
@@ -114,7 +114,7 @@ function buildPriceAlerts() {
     }
   });
   priceWatch = next;
-  saveUserSetting(PRICE_WATCH_KEY, priceWatch).catch(() => {});
+  if (persist) saveUserSetting(PRICE_WATCH_KEY, priceWatch).catch(() => {});
 }
 
 // ── الحالة ──
@@ -1026,6 +1026,20 @@ async function loadAll() {
     supabaseClient.from('sector_targets').select('sector, target_pct'),
     loadUserSettingState(RET_GOAL_LS_KEY),
   ]);
+  return prepareDecisionData({
+    rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal,
+    overrideDates: await loadUserSetting('target_review_dates_v1'),
+    readings: await cdLoad('readings', {}),
+    categories: await cdLoad('categoryHistory', {}),
+    deferred: await cdLoad('deferred', {}),
+    audit: await cdLoad('audit', []),
+  });
+}
+
+function prepareDecisionData({
+  rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal,
+  overrideDates, readings, categories, deferred, audit,
+}) {
   // فشل التحميل = مجموعة فارغة، وهو الجانب الآمن (لا أوامر تصفية مخترَعة)
   zeroTargets = new Set(Array.isArray(rZero) ? rZero : []);
   priceWatch = (rPW && typeof rPW === 'object' && !Array.isArray(rPW)) ? rPW : {};
@@ -1051,14 +1065,13 @@ async function loadAll() {
   engineCfg = rEng || {};
   // م.31 — تاريخ تحديد أهداف الأسهم: يقيس عمر تجاوزات السقف. نفس المفتاح
   // الذي تقرؤه js/targets.js، فلا يفترق المحرّكان في الحكم على التجاوز.
-  try { _planOverrideDates = await loadUserSetting('target_review_dates_v1'); }
-  catch (_) { _planOverrideDates = null; }
+  _planOverrideDates = overrideDates || null;
 
   // م.43 — سجل القراءات، وم.45 قائمة الخروج المؤجل، وم.72 سجل التدقيق
-  readingsLog     = (await cdLoad('readings', {})) || {};
-  categoryHistory = (await cdLoad('categoryHistory', {})) || {};   // م.26
-  deferredExits = (await cdLoad('deferred', {})) || {};
-  auditLog      = (await cdLoad('audit', [])) || [];
+  readingsLog = readings || {};
+  categoryHistory = categories || {};
+  deferredExits = deferred || {};
+  auditLog = audit || [];
 
   // سجل الأرباح الفعلي لكل رمز — مصدر كشف اتجاه التوزيع آلياً
   divByTicker = {};
@@ -1332,8 +1345,8 @@ function runEngine() {
 // مفتاح لقطة المخرجات (مزامَن عبر user_settings ومشمول في النسخة الاحتياطية)
 const ENGINE_SNAPSHOT_KEY = 'decision_engine_snapshot_v1';
 
-async function saveEngineSnapshot(totalValue, thresholds) {
-  const snapshot = {
+function makeEngineSnapshot(totalValue, thresholds) {
+  return {
     generated_at:  new Date().toISOString(),
     totalValue,
     thresholds,
@@ -1360,6 +1373,10 @@ async function saveEngineSnapshot(totalValue, thresholds) {
     })(),
     results:       _results,   // كائنات بسيطة قابلة للتسلسل (بلا دوال)
   };
+}
+
+async function saveEngineSnapshot(totalValue, thresholds) {
+  const snapshot = makeEngineSnapshot(totalValue, thresholds);
   // AUDIT-FIX (2026-08): كان الفشل يُكتم مرتين (هنا وفي runEngine) — الآن يظهر toast
   let ok = false;
   try { ok = await saveUserSetting(ENGINE_SNAPSHOT_KEY, snapshot); } catch (_) { ok = false; }
@@ -2563,23 +2580,28 @@ function renderLedgers() {
 }
 
 // ── المستوى القطاعي: انحراف كل قطاع عن هدفك ──────────────────────────
-function renderSectorPlan() {
+function sectorPlanData() {
   const rows = _results || [];
   const total = rows.reduce((s, r) => s + (+r.value || 0), 0);
-  if (!(total > 0) || !Object.keys(sectorTargets).length) return '';
+  if (!(total > 0) || !Object.keys(sectorTargets).length) return null;
   const bySec = {};
   rows.forEach(r => {
     const k = String(r.sector || '').trim() || 'غير مصنّف';
     bySec[k] = (bySec[k] || 0) + (+r.value || 0);
   });
   const keys = [...new Set([...Object.keys(bySec), ...Object.keys(sectorTargets)])];
-  const list = keys.map(k => {
+  return keys.map(k => {
     const cur = (bySec[k] || 0) / total * 100;
     const tgt = sectorTargets[k];
     return { k, cur, tgt, gap: tgt != null ? tgt - cur : null,
              sar: tgt != null ? Math.abs(tgt - cur) / 100 * total : 0 };
   }).filter(x => x.tgt != null && Math.abs(x.gap) >= 1)
     .sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap));
+}
+
+function renderSectorPlan() {
+  const list = sectorPlanData();
+  if (!list) return '';
   if (!list.length) return '<h4 class="de-d-h">المستوى القطاعي</h4><p class="small text-muted" style="margin:0">✅ كل قطاع له هدف مسجّل يقع ضمن نقطة مئوية واحدة منه.</p>';
   return `<h4 class="de-d-h">المستوى القطاعي (${list.length})</h4>
     <p class="small text-muted" style="margin:0 0 8px">انحراف القطاع لا يُنفَّذ بذاته — يُصحَّح عبر أوامر الأسهم أعلاه. يُعرض ليطابق قرارك على المستويين.</p>
@@ -3890,7 +3912,28 @@ function csvCell(v) {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-document.addEventListener('DOMContentLoaded', init);
+if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
+  window.buildDecisionReview = data => {
+    const rows = data => ({ data });
+    prepareDecisionData({
+      rH: rows(data.holdings), rT: rows(data.stockTargets), rEng: data.config,
+      rTasks: rows(data.tasks.filter(t => t.status === 'active')),
+      rDiv: rows(data.dividendRecords), rVal: data.valuations, rTx: rows(data.transactions),
+      rRev: rows(data.reviewLog.slice().reverse()), rZero: data.zeroTargets,
+      rPW: JSON.parse(JSON.stringify(data.priceWatch || {})), rSecT: rows(data.sectorTargets),
+      rGoal: { value: data.retGoal }, overrideDates: data.overrideDates,
+      readings: data.readings, categories: data.categories, deferred: data.deferred, audit: data.audit,
+    });
+    const totalValue = holdings.reduce((sum, h) => sum + (+h.shares * +h.current_price), 0);
+    const thresholds = alertThresholds();
+    buildPriceAlerts(false);
+    _results = holdings.map(h => evaluateHolding(h, { totalValue, thresholds }));
+    return { ...makeEngineSnapshot(totalValue, thresholds),
+      plans: { priceAware: buildTargetPlan(true), weightOnly: buildTargetPlan(false), sectors: sectorPlanData() } };
+  };
+} else {
+  document.addEventListener('DOMContentLoaded', init);
+}
 
 // ══════════════════════════════════════════════════════════════════════
 // م.39 — التشتّت: (أعلى نموذج − أدنى نموذج) ÷ الوسيط

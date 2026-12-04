@@ -49,7 +49,6 @@ const ALLOWED = {
   OVERRIDE_VALID_DAYS: 'overrideStatus (م.31)',
   WITHDRAW_START_YEAR: 'portfolioPhase (م.1)',
   // ② مصدَّر للاختبار أو كمرجع، لا لاستهلاك برمجي
-  CONST_VERSION:    'ختم إصدار للتشخيص',
   CAT_ORDER:        'الاختبارات وحدها (ترتيب الفئات)',
   DECISIVE_SIGNALS: 'قائمة مرجعية تُطابَق بنصّ الدستور في الاختبار (م.44)',
   TV_MISSING:       'قيمة جاهزة للاستعمال',
@@ -88,7 +87,7 @@ const dead = names.filter(n => !direct[n].length);
 
 // ── سلامة الأداة نفسها (وإلا حرست لا شيء) ──
 t('تكشف اسماً نعرف أنه مُستهلَك', direct.classifyStock.length > 0, true);
-t('وتكشف اسماً نعرف أنه ليس كذلك', dead.includes('CONST_VERSION'), true);
+t('وتكشف اسماً نعرف أنه ليس كذلك', dead.includes('CAT_ORDER'), true);
 t('ولا محرف backspace في تعبيرها', WB.charCodeAt(0), 92);
 
 const unexpected = dead.filter(n => !ALLOWED[n]);

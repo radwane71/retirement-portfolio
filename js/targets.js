@@ -39,7 +39,7 @@ function setAllRebTickerSelections(checked) {
 }
 
 // ── شروحات الكروت (showCardInfo المشتركة في utils.js) ──
-window.CARD_INFO = {
+if (!/(?:^|\/)settings\.html$/.test(location.pathname)) window.CARD_INFO = {
   'stock-targets': {
     title: '📌 أهداف الأسهم الفردية',
     body: `
@@ -432,12 +432,18 @@ async function loadAll() {
   // ── سجل حاسبة القيمة العادلة: آخر تقييم لكل رمز ──
   // المصدر نفسه الذي تحفظ فيه صفحة حاسبة القيمة العادلة سجلّها (user_settings).
   // السجل مرتّب بالأحدث أولاً (unshift)، فأول عملية نصادفها لكل رمز هي الأحدث.
-  valuationLatest = {};
   try { tgDeferredExits = (await loadUserSetting('deferred_exits_v1')) || {}; }
   catch (_) { tgDeferredExits = {}; }
-  try {
-    const hist = await loadUserSetting('valuation_history_v1');
-    if (Array.isArray(hist)) {
+  readTargetValuations(await loadUserSetting('valuation_history_v1').catch(() => []));
+
+  renderStockTargets();
+  renderSectorTargets();
+  runBalanceMaintenance();
+}
+
+function readTargetValuations(hist) {
+  valuationLatest = {};
+  if (Array.isArray(hist)) {
       // لا نصدّق ترتيبة التخزين — نفرز بالأحدث أولاً (utils.js)
       valHistNewestFirst(hist).forEach(e => {
         const tk = (e?.inputs?.ticker || '').toUpperCase().trim();
@@ -461,12 +467,7 @@ async function loadAll() {
           companyType:    e.inputs?.companyType || 'normal',
         };
       });
-    }
-  } catch (_) { /* الشبكة/الصلاحيات — نكمل بلا تقييم */ }
-
-  renderStockTargets();
-  renderSectorTargets();
-  runBalanceMaintenance();
+  }
 }
 
 // ── حساب وزن السهم الحالي ──────────────────────────────────
@@ -1547,8 +1548,17 @@ function runBalanceMaintenance() {
     result.textContent = 'أدخل مبلغ الضخ الشهري لعرض التقسيمة.';
     return;
   }
+  const rows = tgMaintenancePlan(maintenancePositions(), budget);
+  if (!rows.length) {
+    result.textContent = 'لا توجد أوزان مستهدفة محفوظة أكبر من صفر.';
+    return;
+  }
+  renderMaintenanceRows(result, budget, rows);
+}
+
+function maintenancePositions() {
   const stockDetails = new Map([...userStocks, ...holdings].map(stock => [stock.ticker, stock]));
-  const positions = Object.entries(stockTargets).map(([ticker, weight]) => {
+  return Object.entries(stockTargets).map(([ticker, weight]) => {
     const h = stockDetails.get(ticker) || {};
     let blockReason = '';
     if (isBanned(ticker) || isNoAccumulate(ticker)) blockReason = 'السهم مستبعد من الشراء';
@@ -1557,11 +1567,9 @@ function runBalanceMaintenance() {
     else if (tgPriorityOf(ticker, 0, +h.current_price).blockedByZone) blockReason = 'السعر في منطقة تخفيف أو تصفية';
     return { ...h, ticker, weight, blockReason };
   });
-  const rows = tgMaintenancePlan(positions, budget);
-  if (!rows.length) {
-    result.textContent = 'لا توجد أوزان مستهدفة محفوظة أكبر من صفر.';
-    return;
-  }
+}
+
+function renderMaintenanceRows(result, budget, rows) {
   const assigned = rows.reduce((sum, row) => sum + row.ideal, 0);
   const spent = rows.reduce((sum, row) => sum + row.executableCost, 0);
   result.innerHTML = `<p class="small">إجمالي الحصص: <b>${formatSAR(assigned)}</b>
@@ -1579,17 +1587,17 @@ function runBalanceMaintenance() {
     </table></div>`;
 }
 
-function runRebalancing() {
-  const budget       = +document.getElementById('reb-budget')?.value || 0;
-  const method       = document.getElementById('reb-method')?.value || 'gap';
-  const entryFilter  = document.getElementById('reb-entry-filter')?.checked || false;
+function runRebalancing(review = null) {
+  const budget       = review?.budget ?? (+document.getElementById('reb-budget')?.value || 0);
+  const method       = review?.method ?? (document.getElementById('reb-method')?.value || 'gap');
+  const entryFilter  = review?.entryFilter ?? (document.getElementById('reb-entry-filter')?.checked || false);
   // مراعاة موقع السعر من التقييم (افتراضياً مُفعّل) — يجعل المحرك ذكياً لا يعتمد الفجوة وحدها
-  const valAwareEl   = document.getElementById('reb-valuation-aware');
+  const valAwareEl   = review ? null : document.getElementById('reb-valuation-aware');
   const valAware     = valAwareEl ? valAwareEl.checked : true;
   // إدراج الأسهم المخطّطة (غير المملوكة) — افتراضياً مُفعَّل بطلب المالك.
-  const _incPlannedEl = document.getElementById('reb-include-planned');
+  const _incPlannedEl = review ? null : document.getElementById('reb-include-planned');
   const includePlanned = _incPlannedEl ? _incPlannedEl.checked : true;
-  const resultEl     = document.getElementById('reb-result');
+  const resultEl     = review ? {} : document.getElementById('reb-result');
   if (!resultEl) return;
 
   if (budget <= 0) {
@@ -1598,6 +1606,7 @@ function runRebalancing() {
     return;
   }
   if (!holdings.length || !totalValue) {
+    if (review) return { budget, reason: 'لا توجد حيازات مسعّرة' };
     resultEl.innerHTML = `<div class="empty-state">
       <div class="icon">📋</div><p>لا توجد أسهم في المحفظة</p></div>`;
     return;
@@ -1845,6 +1854,7 @@ function runRebalancing() {
      <ul class="sum-ul">${expiredList.map(_li).join('')}</ul>`, 'bad') : '';
 
   if (!candidates.length) {
+    if (review) return { budget, method, candidates, orders: [], remainingCash: budget, reason: 'لا توجد أسهم مؤهلة' };
     const msg = entryFilter
       ? 'لا توجد أسهم ناقصة عن هدفها الفعّال <strong>ضمن منطقة الشراء</strong> حالياً — حاول رفع الفلتر'
       : 'المحفظة متوازنة — لا توجد أسهم ناقصة عن أوزانها المستهدفة الفعّالة';
@@ -1855,6 +1865,7 @@ function runRebalancing() {
   // ── إن كانت مراعاة التقييم مُفعّلة وكل الأسهم الناقصة قريبة من سعرها المتضخم ──
   // لا نشتري سهماً غالياً لمجرد وجود فجوة. هذا هو السلوك الذكي الذي طلبه المالك.
   if (valAware && candidates.every(c => c.effScore <= 0.05)) {
+    if (review) return { budget, method, candidates, orders: [], remainingCash: budget, reason: 'التقييم لا يدعم الشراء' };
     const list = [...candidates]
       .sort((a, b) => b.gap - a.gap)
       .map(c => `<li><strong>${esc(c.ticker)}</strong> ${esc(c.name)} — فجوة ${c.gap.toFixed(1)}% · ${esc(c.val.label)} <span class="text-muted small">(${esc(c.val.reason)})</span></li>`)
@@ -2052,6 +2063,8 @@ function runRebalancing() {
   });
 
   const leftover = budget - totalSpent;
+  if (review) return { budget, method, entryFilter, valAware, includePlanned, candidates,
+    orders: rows, totalSpent, remainingCash: leftover };
 
   // ── رسم الجدول ──────────────────────────────────────────────
   if (!rows.length) {
@@ -2255,4 +2268,36 @@ function showRebInfo() {
   document.addEventListener('keydown', function esc(e) { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', esc); } });
 }
 
-init();
+if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
+  window.buildTargetsReview = data => {
+    userStocks = data.userStocks;
+    holdings = data.holdings;
+    engineCfg = data.config;
+    totalValue = holdings.reduce((sum, h) => sum + (+h.shares * +h.current_price), 0);
+    stockTargets = Object.fromEntries(data.stockTargets.map(t => [t.ticker, +t.target_pct]));
+    zeroTargets = new Set(Array.isArray(data.zeroTargets) ? data.zeroTargets : []);
+    tgDeferredExits = data.deferred || {};
+    taskMap = {};
+    taskZonesMap = {};
+    stockZones = {};
+    const resolved = resolveActivePortfolioTasks(data.tasks.filter(t => t.status === 'active'));
+    for (const task of Object.values(resolved.byTicker)) {
+      const zone = portfolioTaskZone(task);
+      taskMap[task.ticker] = task.type;
+      taskZonesMap[task.ticker] = { accumulate_at: zone.entry_price, trim_from: zone.trim_from,
+        trim_to: zone.trim_to, liquidate_above: zone.exit_price };
+      stockZones[task.ticker] = { entry_price: zone.entry_price, exit_price: zone.exit_price };
+    }
+    readTargetValuations(data.valuations);
+    tgReviewDates = data.overrideDates || {};
+    const planned = +data.retGoal?.planned_monthly;
+    const budget = planned > 0 ? planned : MONTHLY_INJECTION;
+    return {
+      budget, budgetSource: planned > 0 ? 'الضخ الشهري المسجّل' : 'مرجع الضخ الشهري في الدستور',
+      maintenance: tgMaintenancePlan(maintenancePositions(), budget),
+      rebalancing: runRebalancing({ budget, method: 'gap', entryFilter: false }),
+    };
+  };
+} else {
+  init();
+}

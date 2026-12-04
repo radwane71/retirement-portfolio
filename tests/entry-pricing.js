@@ -56,6 +56,8 @@ vm.runInContext([
   grab('async function loadEntryValuations('),
   grab('function entryRefFor('),
   grab('async function renderEntryPricing('),
+  grab('function entryPricingData('),
+  grab('function renderEntryPricingRows('),
 ].join('\n'), ctx);
 vm.runInContext("const ENTRY_VAL_KEY = 'valuation_history_v1'; const ENTRY_SPLIT_RATIO = 4;"
   + ' var _entryVal = null; var _entrySplitYear = {};', ctx);

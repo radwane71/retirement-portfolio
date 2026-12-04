@@ -54,7 +54,7 @@ const MARKET_CAP_BENCHMARK = Math.pow(
   1 / (TASI_POOL_TO_YEAR - TASI_BENCHMARK_FROM_YEAR)
 ) - 1;
 
-window.CARD_INFO = {
+if (!/(?:^|\/)settings\.html$/.test(location.pathname)) window.CARD_INFO = {
   'scenarios': {
     title: '🔮 السيناريوهات الثلاثة',
     // ⚠️ الأرقام تُشتقّ من `_tasiAnnualReturns()` لا تُثبّت نصّاً. كان النصّ
@@ -624,7 +624,10 @@ async function loadHistoricalData() {
     supabaseClient.from('holdings').select('shares,current_price,avg_price,ticker'),
     supabaseClient.from('cashflow_entries').select('type,amount,date').eq('is_archived',false),
   ]);
+  return calculateForecastHistory(rTx, rDiv, rH, rCf);
+}
 
+function calculateForecastHistory(rTx, rDiv, rH, rCf) {
   const txRows  = rTx.data  || [];
   const divRows = rDiv.data || [];
   const hRows   = rH.data   || [];
@@ -1556,7 +1559,6 @@ function runMonteCarlo() {
 
   // توزيع العوائد المُعاد مركزته إلى نمو السيناريو المعتدل
   const pool       = _recenterReturns(_tasiAnnualReturns(), _hist.blendedCapGrowth);
-  const totalYears = horizonYears + (wd.enabled ? wd.years : 0);
 
   // بذرة محدَّدة من المدخلات نفسها → نفس المدخلات = نفس النتيجة بايتاً ببايت
   const seedStr = [
@@ -1572,6 +1574,23 @@ function runMonteCarlo() {
   const cfg = { startValue, lumpSum, horizonYears, schedule, divYield,
                 reinvestByMonth: phase.reinvest, inflationRate, wd, divRisk };
 
+  _renderMonteCarlo(summarizeMonteCarlo(cfg, {
+    N, pool, rnd, retireCalYear, goalAmount, adjustInfl, goalType: _goalType,
+  }));
+  if (statusEl) {
+    statusEl.textContent = `${N.toLocaleString('ar-SA')} مسار · كتل ${MC_BLOCK_YEARS} سنوات`
+      + ` · عوائد تاسي ${TASI_POOL_FROM_YEAR}–${TASI_POOL_TO_YEAR}${
+          spansStructuralBreak(TASI_POOL_FROM_YEAR).spans
+            ? ` ⚠️ تعبر كسر ${STRUCTURAL_BREAK_YEAR}` : ''}`
+      + ` · نمو توزيع ${(DIV_GROWTH_WEIGHTED * 100).toFixed(2)}% (م.7)`
+      + ` · خطر القصّ ${divRisk > 0 ? (divRisk * 100).toFixed(0) + '% من نسبة الهبوط' : 'مُطفأ ⚠️'}`
+      + ' · بذرة ثابتة';
+  }
+}
+
+function summarizeMonteCarlo(cfg, { N, pool, rnd, retireCalYear, goalAmount, adjustInfl, goalType }) {
+  const { horizonYears, inflationRate, wd, divYield } = cfg;
+  const totalYears = horizonYears + (wd.enabled ? wd.years : 0);
   const finals = [];        // القيمة عند التقاعد (بقوة شراء اليوم إن فُعِّل التضخم)
   const incomes = [];       // الدخل الشهري عند التقاعد (حقيقي)
   const endReals = [];      // القيمة عند نهاية السحب
@@ -1592,7 +1611,7 @@ function runMonteCarlo() {
     finals.push(realValue);
     incomes.push(realIncome);
     if (goalAmount > 0) {
-      const metric = _goalType === 'monthly_income' ? realIncome : realValue;
+      const metric = goalType === 'monthly_income' ? realIncome : realValue;
       if (metric >= goalAmount) reached++;
     }
     if (wd.enabled) {
@@ -1611,7 +1630,7 @@ function runMonteCarlo() {
   const survivalPct = wd.enabled ? (survived / N * 100) : null;
   const depP10 = wd.enabled ? _percentile(depletions, 10) : null;
 
-  _renderMonteCarlo({
+  return {
     N, horizonYears, goalAmount, adjustInfl, successPct,
     blockYears: MC_BLOCK_YEARS,
     retireCalYear,
@@ -1622,16 +1641,7 @@ function runMonteCarlo() {
     wd, survivalPct, depP10,
     endP10: wd.enabled ? _percentile(endReals, 10) : null,
     endP50: wd.enabled ? _percentile(endReals, 50) : null,
-  });
-  if (statusEl) {
-    statusEl.textContent = `${N.toLocaleString('ar-SA')} مسار · كتل ${MC_BLOCK_YEARS} سنوات`
-      + ` · عوائد تاسي ${TASI_POOL_FROM_YEAR}–${TASI_POOL_TO_YEAR}${
-          spansStructuralBreak(TASI_POOL_FROM_YEAR).spans
-            ? ` ⚠️ تعبر كسر ${STRUCTURAL_BREAK_YEAR}` : ''}`
-      + ` · نمو توزيع ${(DIV_GROWTH_WEIGHTED * 100).toFixed(2)}% (م.7)`
-      + ` · خطر القصّ ${divRisk > 0 ? (divRisk * 100).toFixed(0) + '% من نسبة الهبوط' : 'مُطفأ ⚠️'}`
-      + ' · بذرة ثابتة';
-  }
+  };
 }
 
 function _renderMonteCarlo(r) {
@@ -3948,8 +3958,76 @@ function pct(r) {
 }
 
 // ── Boot ──────────────────────────────────────────────────────────────
-document.addEventListener('DOMContentLoaded', init);
-// Esc يغلق طبقة تقرير الطباعة (وإلا بقيت الصفحة محجوبة خلفها)
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && document.body.classList.contains('pr-printing')) closePlanReport();
-});
+if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
+  window.buildForecastReview = data => {
+    const rows = data => ({ data });
+    _hist = calculateForecastHistory(rows(data.transactions), rows(data.dividendRecords),
+      rows(data.holdings), rows(data.cashflows));
+    buildScenarios();
+    const start = new Date();
+    const horizonYears = Math.max(1, _hist.fireGoal.target_year - start.getFullYear());
+    const planned = +data.retGoal?.planned_monthly;
+    const payment = planned > 0 ? planned : MONTHLY_INJECTION;
+    const firstMonth = String(INJECTION_START).slice(0, 7);
+    const schedule = Array.from({ length: horizonYears * 12 }, (_, month) => {
+      const date = new Date(start.getFullYear(), start.getMonth() + month + 1, 1);
+      const ym = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0');
+      return planned > 0 || ym >= firstMonth ? payment : 0;
+    });
+    const params = { startValue: _hist.currentValue, lumpSum: 0, horizonYears,
+      dcaSchedule: schedule, reinvestDividends: true, adjustInflation: true, inflationRate: 0.025 };
+    const phase = buildPhaseSchedules(horizonYears * 12, true, schedule);
+    const base = _scenarios.find(scenario => scenario.key === 'base');
+    const monteCarlo = summarizeReviewSimulation({
+      startValue: params.startValue, lumpSum: 0, horizonYears, schedule: phase.dca,
+      reinvestByMonth: phase.reinvest, divYield: base.divRate, inflationRate: params.inflationRate,
+    }, base.capRate, _hist.fireGoal.target_year, GOAL_FIRE, true, 'portfolio_value');
+    return {
+      current: {
+        history: _hist, payment, paymentSource: planned > 0 ? 'خطة الضخ المسجّلة' : 'الدستور',
+        params, monteCarlo,
+        scenarios: _scenarios.map(scenario => ({ scenario, path: projectScenario(scenario, params) })),
+      },
+      saved: data.forecastPlans.map(simulateSavedForecastForReview),
+    };
+  };
+} else {
+  document.addEventListener('DOMContentLoaded', init);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && document.body.classList.contains('pr-printing')) closePlanReport();
+  });
+}
+
+function simulateSavedForecastForReview(plan) {
+  const inp = plan.inp || {};
+  const scenario = plan.scenario || {};
+  const horizonYears = +inp.horizonYears;
+  const payment = plan.alreadyReached ? 0 : plan.requiredPMT;
+  if (!Number.isInteger(horizonYears) || horizonYears < 1 || horizonYears > PLAN_H_MAX
+      || !Number.isFinite(payment) || !Number.isFinite(scenario.capRate)
+      || !Number.isFinite(scenario.divRate) || !Number.isFinite(inp.startValue)) {
+    return { id: plan.id, unavailable: 'مدخلات الخطة القديمة أو مبلغ الضخ غير كافيين للمحاكاة' };
+  }
+  const cfg = {
+    startValue: inp.startValue, lumpSum: +inp.lumpSum || 0, horizonYears,
+    schedule: buildDcaSchedule([{ amount: payment, years: horizonYears }], horizonYears * 12),
+    reinvestByMonth: Array(horizonYears * 12).fill(inp.reinvest ? 1 : 0),
+    divYield: scenario.divRate, inflationRate: +inp.inflationRate || 0,
+  };
+  return {
+    id: plan.id, notes: plan.notes, payment, scenario,
+    monteCarlo: summarizeReviewSimulation(cfg, scenario.capRate,
+      plan.baseYear == null ? null : plan.baseYear + horizonYears,
+      +inp.goalAmount || 0, !!inp.adjustInflation, inp.goalType),
+  };
+}
+
+function summarizeReviewSimulation(params, capRate, retireCalYear, goalAmount, adjustInfl, goalType) {
+  const cfg = { ...params, wd: { enabled: false }, divRisk: 0.35 };
+  const pool = _recenterReturns(_tasiAnnualReturns(), capRate);
+  const rnd = _mulberry32(_hashSeed(JSON.stringify(['review', cfg, capRate])));
+  return {
+    ...summarizeMonteCarlo(cfg, { N: 10000, pool, rnd, retireCalYear, goalAmount, adjustInfl, goalType }),
+    divRisk: cfg.divRisk, tasiFrom: TASI_POOL_FROM_YEAR, tasiTo: TASI_POOL_TO_YEAR,
+  };
+}

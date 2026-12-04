@@ -492,18 +492,7 @@ function renderKPIs() {
     const { twrMap, sortedSnaps } = _computeTWR(_riskSeries,
       _stockFlows(_riskSeries.covered || null),
       _riskSeries.covered ? 'end' : 'mid');
-    // sortedSnaps is ISO-date ordered & de-duplicated by day; twrMap[date] = index (base 100)
-    let peak = twrMap[sortedSnaps[0].date] ?? 100;
-    let maxDD = 0;
-    let peakDate = sortedSnaps[0].date;
-    let ddPeakDate = '', ddTroughDate = '';
-    for (const s of sortedSnaps) {
-      const v = twrMap[s.date];
-      if (v == null) continue;
-      if (v > peak) { peak = v; peakDate = s.date; }
-      const dd = peak > 0 ? (v - peak) / peak * 100 : 0;
-      if (dd < maxDD) { maxDD = dd; ddPeakDate = peakDate; ddTroughDate = s.date; }
-    }
+    const { maxDD, ddPeakDate, ddTroughDate } = drawdownData(twrMap, sortedSnaps);
     _snapMaxDD = maxDD;
     // AUDIT-FIX (2026-08): شارة النضج على عدد اللقطات بعد إزالة التكرارات لا العدد الخام
     // ✔️ تحقّق 2026-08-27: العدد الممرَّر **فترات عائد** فعلاً — `twrMap` هي
@@ -578,6 +567,21 @@ const RISK_FREE_RATE = 0.03;
 // التقديرات مستقرّة — تُعلَن ولا تُخفى.
 const RISK_MIN_RETURNS    = 12;   // دونها: لا عرض
 const RISK_TARGET_RETURNS = 60;   // عندها: تقدير مستقرّ
+
+function drawdownData(twrMap, sortedSnaps) {
+  let peak = twrMap[sortedSnaps[0]?.date] ?? 100;
+  let maxDD = 0;
+  let peakDate = sortedSnaps[0]?.date;
+  let ddPeakDate = '', ddTroughDate = '';
+  for (const snap of sortedSnaps) {
+    const value = twrMap[snap.date];
+    if (value == null) continue;
+    if (value > peak) { peak = value; peakDate = snap.date; }
+    const dd = peak > 0 ? (value - peak) / peak * 100 : 0;
+    if (dd < maxDD) { maxDD = dd; ddPeakDate = peakDate; ddTroughDate = snap.date; }
+  }
+  return { maxDD, ddPeakDate, ddTroughDate };
+}
 
 function _computeRiskMetrics() {
   // نفس أساس تبويب المقارنة وأقصى التراجع: أسهمك وحدها وتدفقاتها (لا نقد ولا عقار)
@@ -1255,13 +1259,14 @@ function fmtShortK(v)  { if (v >= 1e6) return (v/1e6).toFixed(1)+'M'; if (v >= 1
 // 💰 تبويب: مؤشرات التوزيعات المتقدمة
 // YoC · Dividend ROI · Break-Even Years · Portfolio Efficiency
 // ══════════════════════════════════════════════════════════════
-function renderDividendMetrics() {
-  const tbody = document.getElementById('dv-tbody');
-  const kpiEl = document.getElementById('dv-kpi-strip');
-  if (!tbody) return;
+function renderDividendMetrics(reportOnly = false) {
+  const tbody = reportOnly ? null : document.getElementById('dv-tbody');
+  const kpiEl = reportOnly ? null : document.getElementById('dv-kpi-strip');
+  if (!reportOnly && !tbody) return;
 
   const { open } = getPositionData();
   if (!open.length) {
+    if (reportOnly) return { rows: [] };
     tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><p>لا توجد مراكز مفتوحة</p></div></td></tr>`;
     return;
   }
@@ -1390,6 +1395,23 @@ function renderDividendMetrics() {
   const totalDivReceived = open.reduce((s, p) => s + p.divReceived, 0);
   const totalSpentOpen   = open.reduce((s, p) => s + p.buyCost, 0);
   const portfolioDivROI  = totalSpentOpen > 0 ? totalDivReceived / totalSpentOpen * 100 : null;
+  const metricsOf = p => {
+    const costBasis = p.avgCost * p.remainingShares;
+    const fwdAnnDiv = forwardAnnualDiv(p.ticker, p.remainingShares);
+    return {
+      ticker: p.ticker, name: p.name, costBasis, fwdAnnDiv, divReceived: p.divReceived,
+      yoc: costBasis > 0 && fwdAnnDiv > 0 ? fwdAnnDiv / costBasis * 100 : null,
+      curYield: p.marketValue > 0 && fwdAnnDiv > 0 ? fwdAnnDiv / p.marketValue * 100 : null,
+      totalSpent: p.buyCost,
+      divROI: p.buyCost > 0 ? p.divReceived / p.buyCost * 100 : null,
+      breakEvenYrs: fwdAnnDiv > 0 && costBasis > 0 ? costBasis / fwdAnnDiv : null,
+      basis: _fwdBasis[p.ticker] || null,
+    };
+  };
+  if (reportOnly) return {
+    portfolioFwdDiv, portfolioYoC, portfolioCurYield, portfolioDivROI,
+    totalDivReceived, totalCommissions, effRatio, unpricedCount, rows: open.map(metricsOf),
+  };
 
   // شارة نضج التوزيعات — دورة توزيع سنوية كاملة أم لا (CLAUDE.md §8: إعلان لا صمت)
   const _divDates  = _divs.filter(d => d.date).map(d => d.date).sort();
@@ -1456,15 +1478,7 @@ function renderDividendMetrics() {
 
   // ── جدول التفاصيل لكل سهم ──
   const rows = open.map(p => {
-    const costBasis     = p.avgCost * p.remainingShares;
-    const fwdAnnDiv     = forwardAnnualDiv(p.ticker, p.remainingShares);
-    const yoc           = costBasis > 0 && fwdAnnDiv > 0 ? fwdAnnDiv / costBasis * 100 : null;
-    const curYield      = p.marketValue && p.marketValue > 0 && fwdAnnDiv > 0 ? fwdAnnDiv / p.marketValue * 100 : null;
-    // Div ROI = مجموع التوزيعات المستلمة ÷ إجمالي ما أُنفق على هذا الرمز (شراء − مبيعات)
-    const totalSpent    = p.buyCost; // تكلفة الشراء الأصلية الكلية
-    const divROI        = totalSpent > 0 ? p.divReceived / totalSpent * 100 : null;
-    // Break-Even = تكلفة الحيازة الحالية ÷ التوزيع السنوي المتوقع
-    const breakEvenYrs  = fwdAnnDiv > 0 && costBasis > 0 ? costBasis / fwdAnnDiv : null;
+    const { costBasis, fwdAnnDiv, yoc, curYield, totalSpent, divROI, breakEvenYrs } = metricsOf(p);
 
     const yocCls   = yoc == null ? 'text-muted' : yoc >= 8 ? 'text-success' : yoc >= 4 ? '' : 'text-danger';
     const divROICls = divROI == null ? 'text-muted' : divROI >= 50 ? 'text-success' : divROI >= 20 ? '' : 'text-muted';
@@ -1528,13 +1542,15 @@ let _entrySplitYear = {};         // ticker → أول سنة بعد التجز�
 // للقياس» لكل مركز — وهي حالة تقع فعلاً لأن الصفحة تُحمّل التبويبات معاً.
 // الحلّ: تخزين **الوعد** لا النتيجة، فيتشارك المتزامنون نفس العملية. ويُخزَّن
 // على الدالة نفسها لا في متغيّر عام، فتبقى مستقلّة قابلة للاستخراج وحدها.
-async function loadEntryValuations() {
+async function loadEntryValuations(savedHistory) {
   if (_entryVal) return _entryVal;
   if (loadEntryValuations._inflight) return loadEntryValuations._inflight;
   loadEntryValuations._inflight = (async () => {
   const _entryVal = {};
-  let hist = null;
-  try { hist = await loadUserSetting(ENTRY_VAL_KEY); } catch (_) { hist = null; }
+  let hist = savedHistory;
+  if (hist === undefined) {
+    try { hist = await loadUserSetting(ENTRY_VAL_KEY); } catch (_) { hist = null; }
+  }
   if (!Array.isArray(hist)) hist = [];
 
   hist.forEach(e => {
@@ -1591,6 +1607,23 @@ async function renderEntryPricing() {
   el.innerHTML = `<div class="empty-state"><div class="icon">⏳</div><p>جارٍ القراءة…</p></div>`;
   await loadEntryValuations();
 
+  const { rows, skipped, skippedTk, totalBuys } = entryPricingData();
+  if (!rows.length) {
+    el.innerHTML = noteHtml('📭',
+      `<strong>لا صفقة شراء قابلة للقياس بعد.</strong><br>`
+      + `من ${totalBuys} عملية شراء: ${skipped.noSeries} لسهمٍ بلا سلسلة تقييم`
+      + `${skippedTk.noSeries.size ? ' (' + esc([...skippedTk.noSeries].join('، ')) + ')' : ''}، `
+      + `${skipped.noRef} بلا تقييمٍ للسنة السابقة لها، ${skipped.split} عبر تجزئة`
+      + `${skippedTk.split.size ? ' (' + esc([...skippedTk.split].join('، ')) + ') — م.22 توجب إعادة البيان قبل أي مقارنة' : ''}، `
+      + `${skipped.grant} منحة أو بلا سعر.<br>`
+      + `<span class="text-muted">القياس يحتاج تقييماً للسنة المالية السابقة للشراء.</span>`);
+    return;
+  }
+
+  renderEntryPricingRows(el, rows, skipped, skippedTk, totalBuys);
+}
+
+function entryPricingData() {
   // المفتوحة والمغلقة معاً — الصفقة المغلقة قرارُ دخولٍ أيضاً
   const { open, closed } = getPositionData();
   const positions = [...(open || []), ...(closed || [])];
@@ -1619,19 +1652,10 @@ async function renderEntryPricing() {
   });
 
   const totalBuys = (positions || []).reduce((s, p) => s + (p.allBuys || []).length, 0);
-  if (!rows.length) {
-    el.innerHTML = noteHtml('📭',
-      `<strong>لا صفقة شراء قابلة للقياس بعد.</strong><br>`
-      + `من ${totalBuys} عملية شراء: ${skipped.noSeries} لسهمٍ بلا سلسلة تقييم`
-      + `${skippedTk.noSeries.size ? ' (' + esc([...skippedTk.noSeries].join('، ')) + ')' : ''}، `
-      + `${skipped.noRef} بلا تقييمٍ للسنة السابقة لها، ${skipped.split} عبر تجزئة`
-      + `${skippedTk.split.size ? ' (' + esc([...skippedTk.split].join('، ')) + ') — م.22 توجب إعادة البيان قبل أي مقارنة' : ''}، `
-      + `${skipped.grant} منحة أو بلا سعر.<br>`
-      + `<span class="text-muted">القياس يحتاج تقييماً للسنة المالية السابقة للشراء — `
-      + `فالسلسلة تغطي 2017–2025، والمشتريات الأحدث من آخر تقييم لا مرجع لها بعد.</span>`);
-    return;
-  }
+  return { rows, skipped, skippedTk, totalBuys };
+}
 
+function renderEntryPricingRows(el, rows, skipped, skippedTk, totalBuys) {
   // الترجيح بالمبلغ: صفقة بـ50 ألفاً ليست كصفقة بألفين
   const wAmt = rows.reduce((s, r) => s + r.amount, 0);
   const wRatio = rows.reduce((s, r) => s + r.ratio * r.amount, 0) / wAmt;
@@ -1699,12 +1723,13 @@ function showEntryPricingInfo() {
   `);
 }
 
-function renderBehavioralAudit() {
-  const el = document.getElementById('behavioral-body');
-  if (!el) return;
+function renderBehavioralAudit(reportOnly = false) {
+  const el = reportOnly ? null : document.getElementById('behavioral-body');
+  if (!reportOnly && !el) return;
 
   const { closed } = getPositionData();
   if (closed.length < 2) {
+    if (reportOnly) return { n: closed.length, canDiagnose: false };
     el.innerHTML = `<div class="empty-state"><div class="icon">📊</div><p>تحتاج 2 صفقة مغلقة على الأقل للتحليل السلوكي</p></div>`;
     return;
   }
@@ -1840,6 +1865,15 @@ function renderBehavioralAudit() {
     : tradesPerMonth > 4
     ? { icon: '🟡', state: 'warn', text: `${tradesPerMonth.toFixed(1)} صفقة/شهر — متوسط. راقب أن لكل صفقة مبرراً واضحاً.` }
     : { icon: '✅', state: 'good', text: `${tradesPerMonth.toFixed(1)} صفقة/شهر — منضبط. نمط المستثمر لا المضارب.` };
+  if (reportOnly) return {
+    n, winRate, winRate95: wr, totalGains, totalLosses,
+    profitFactor: profitFactor === Infinity ? '∞ (لا خسائر)' : profitFactor,
+    avgHoldWinners, avgHoldLosers, missingHoldDays, avgWin, avgLoss, riskReward,
+    tradesPerMonth, yearsCovered, canDiagnose, sampleLabel,
+    monthlyTradeCounts: Object.fromEntries(MONTHS_AR.map((month, index) => [month, monthDist[index]])),
+    diagnostics: canDiagnose ? [holdBias, winRateDiag, pfDiag, tradingFreqDiag] : [],
+    top: showTopBottom ? top3 : [], bottom: showTopBottom ? bottom3 : [],
+  };
 
   // AUDIT-FIX (2026-08): «—» عند غياب البيانات بدل «0 يوم» الموهم بأن المدّة صفر
   const fmtDays = d => d == null ? '—'
@@ -2925,4 +2959,34 @@ function _computeTWR(snapshots, cashflows, flowTiming) {
 }
 
 
-init();
+if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
+  window.buildPerformanceReview = async data => {
+    _tx = data.transactions;
+    _holdings = data.holdings;
+    _divs = data.dividends;
+    _cf = data.cashflows;
+    _snapshots = data.snapshots;
+    _priceHist = data.priceHistory;
+    _positionCache = _monthlyDataCache = _entryVal = null;
+    await loadEntryValuations(data.valuations);
+    const entry = entryPricingData();
+    const daily = _dailyStocksTRSeries();
+    const series = daily || _screenStocksSeries(_stocksOnlySeries()).clean;
+    const { twrMap, sortedSnaps } = _computeTWR(series, _stockFlows(series.covered || null),
+      series.covered ? 'end' : 'mid');
+    return {
+      positions: getPositionData(),
+      monthly: getMonthlyData(),
+      returns: _returnsData(),
+      risk: _computeRiskMetrics(),
+      drawdown: sortedSnaps.length >= 2 ? drawdownData(twrMap, sortedSnaps) : null,
+      riskBasis: daily ? 'الأسعار اليومية' : 'لقطات مكوّن الأسهم',
+      dividendMetrics: renderDividendMetrics(true),
+      behavioral: renderBehavioralAudit(true),
+      entry: { ...entry, skippedTk: Object.fromEntries(
+        Object.entries(entry.skippedTk).map(([key, tickers]) => [key, [...tickers]])) },
+    };
+  };
+} else {
+  init();
+}

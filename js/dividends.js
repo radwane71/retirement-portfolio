@@ -10,7 +10,7 @@ let divFilter    = '';        // فلتر جدول السجلات (رمز أو �
 
 // ── محتوى شروحات الكروت (يُقرأ بواسطة showCardInfo المشتركة في utils.js) ──
 // شرح مبسّط لغير المختص: ما هذا؟ كيف يُحسب؟ ماذا أفعل به؟
-window.CARD_INFO = {
+if (!/(?:^|\/)settings\.html$/.test(location.pathname)) window.CARD_INFO = {
   'div-stats': {
     title: '📊 ملخص العائد التوزيعي',
     body: `
@@ -1385,9 +1385,7 @@ function buildChart(canvas, labels, datasets, stacked = false) {
 // 🏆 Dividend Quality Dashboard
 // ══════════════════════════════════════════════════════════════
 
-function renderDividendQuality() {
-  const el = document.getElementById('div-quality-body');
-  if (!el) return;
+function dividendQualityData() {
 
   const now = new Date();
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
@@ -1478,13 +1476,7 @@ function renderDividendQuality() {
 
   const tickers = Object.keys(rawSeriesByTicker);
 
-  if (!tickers.length) {
-    el.innerHTML = `<div class="empty-state"><div class="icon">📊</div>
-      <p>سجّل توزيعات أكثر لتفعيل تحليل الجودة</p></div>`;
-    return;
-  }
-
-  const scores = tickers.map(ticker => {
+  return tickers.map(ticker => {
     // ── اختيار المصدر للحسابات ──────────────────────────────────────
     // الأولوية: DPS المُعدَّل (يُزيل تأثير تغير المركز)
     // الاحتياطي: المبالغ الخام (إذا لم تُسجَّل معاملات للرمز)
@@ -1655,7 +1647,17 @@ function renderDividendQuality() {
       totalScore, provisional, trend,
     };
   }).sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1));
+}
 
+function renderDividendQuality() {
+  const el = document.getElementById('div-quality-body');
+  if (!el) return;
+  const scores = dividendQualityData();
+  if (!scores.length) {
+    el.innerHTML = `<div class="empty-state"><div class="icon">📊</div>
+      <p>سجّل توزيعات أكثر لتفعيل تحليل الجودة</p></div>`;
+    return;
+  }
   // ── رسم الجدول ─────────────────────────────────────────────
   const scoreColor = s => s >= 75 ? '#3fb950' : s >= 50 ? '#f0b429' : '#f85149';
   // s === null ⇒ المحور غير مقيس بعد (بيانات غير كافية) — نعرض «—» بدل رقم مختلق
@@ -1888,7 +1890,22 @@ function toggleArchivedSection() {
   wrap.style.display = wrap.style.display === 'none' ? '' : 'none';
 }
 
-init();
+if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
+  window.buildDividendReview = data => {
+    dividends = data.dividendRecords;
+    holdings = data.holdings;
+    txBuyRows = data.transactions.filter(t => t.type === 'buy' || t.type === 'grant');
+    txSellRows = data.transactions.filter(t => t.type === 'sell');
+    _invalidateSharesCache();
+    return {
+      quality: dividendQualityData(),
+      forward: _projectedAnnualIncome(),
+      costMaps: buildCostMaps(),
+    };
+  };
+} else {
+  init();
+}
 
 // ══════════════════════════════════════════════════════════════════════
 // 📗 تاريخ التوزيع الرسمي من إيداعات تداول (م.15/1)

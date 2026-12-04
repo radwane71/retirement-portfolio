@@ -126,6 +126,7 @@ function pageScripts(html) {
 const IGNORE = new Set([
   'if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'function',
   'await', 'new', 'do', 'else', 'delete', 'void', 'in', 'of', 'yield', 'async',
+  'import',  // صيغة JavaScript لتحميل وحدات التقرير
   'var',    // CSS: var(--x) داخل قوالب نصّية
   'rgba',   // CSS
   '_S_',    // بديل السلسلة بعد التجريد
