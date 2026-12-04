@@ -97,6 +97,9 @@ async function exportWithFailure(failure) {
 (async () => {
   const normal = await exportWithFailure();
   assert.equal(normal.downloads.length, 1, normal.status);
+  assert.ok(!normal.text.includes('| stock_targets | قيمة غير محفوظة'), 'stock targets come from their table');
+  const sources = normal.text.split('<a id="missing-sources"></a>').at(-1);
+  assert.ok(!sources.includes('القراءات المؤكِّدة (م.43)'), 'empty readings ledger is not a failed source');
   for (const expected of ['العائد لكل سنة', 'التسعير عند الدخول', 'التسلسل الشهري',
     'جودة التوزيعات حسب صفحة الأرباح', 'خطط الوصول إلى الأهداف', 'SAVED_PLAN_FIXTURE',
     'إعادة التوازن وتوزيع الضخ الشهري', 'محاكاة مونت كارلو من مدخلات الخطة', 'إسقاط المحفظة الحالي',

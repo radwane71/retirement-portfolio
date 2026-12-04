@@ -55,8 +55,13 @@ const INTENTIONALLY_UNBACKED = {
 // ندّعي الاكتمال (§8: لا فشل صامت).
 async function detectUnlistedTables() {
   try {
+    const { data, error } = await supabaseClient.auth.getSession();
+    if (error || !data?.session?.access_token) {
+      return { ok: false, reason: 'جلسة المستخدم غير متاحة لفحص المخطط' };
+    }
     const res = await fetch(`${SUPABASE_URL}/rest/v1/`, {
-      headers: { apikey: SUPABASE_KEY, Accept: 'application/openapi+json' },
+      headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + data.session.access_token,
+        Accept: 'application/openapi+json' },
     });
     if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
     const spec = await res.json();
@@ -4489,23 +4494,24 @@ async function exportMonthlyReviewMD() {
 
         // ④-د صلاحية تجاوزات الهدف الفردي (م.31) — التجاوز يسقط بعد دورة
         {
-          const tg  = await syncedGet('stock_targets', {}) || {};
           // م.31 تقيس عمر التجاوز بالدورة. التاريخ المسجَّل هو تاريخ تحديد
           // أهداف الأسهم في صفحة الأهداف (target_review_dates_v1.stocks.setAt) —
           // على مستوى المجموعة لا السهم، فالتجديد يتمّ بتحديث ذلك التاريخ.
           const _rvT = await syncedGet('target_review_dates_v1', null);
           const st   = overrideStatus(_rvT && _rvT.stocks && _rvT.stocks.setAt);
-          const over = Object.entries(tg).map(([tk, v]) => {
+          const over = stockTargets.map(({ ticker: tk, target_pct: v }) => {
             const c = catOfC(tk);
             if (!c.known || !(+v > c.cap + 1e-9)) return null;
             return { tk, target: +v, cap: c.cap, cat: c.short, st };
           }).filter(Boolean);
           const expired = over.filter(o => o.st.expired || o.st.unknownDate);
           addCheck('تجاوز الهدف الفردي للسقف — صالح دورة واحدة ثم يُجدَّد', 'م.31',
-            !over.length ? '✅ ممتثل (لا تجاوزات)'
+            sourceErrors.has('stock_targets') ? '⚠️ غير قابل للفحص'
+              : !over.length ? '✅ ممتثل (لا تجاوزات معروفة)'
               : expired.length ? '🔴 مخالف — تجاوز لم يُجدَّد' : '🟡 ساري داخل الدورة',
-            !over.length
-              ? 'لا هدف فردي فوق سقف فئته.'
+            sourceErrors.has('stock_targets') ? 'تعذّرت قراءة جدول أهداف الأسهم.'
+              : !over.length
+              ? 'لم يظهر تجاوز بين الأهداف ذات الفئة المعروفة.'
               : over.map(o => `${o.tk} هدف ${PCT(o.target)} > سقف الفئة ${o.cat} ${o.cap}% — ${o.st.why}`).join('؛ '));
         }
 
@@ -4860,6 +4866,7 @@ async function exportMonthlyReviewMD() {
         const _det = await detectUnlistedTables();
         if (!_det.ok) {
           p(`⚠️ تعذّر التحقق من وجود جداول خارج القائمة (${esc(_det.reason)}) — لا يمكن تأكيد أن القائمة كاملة.`);
+          noteMissing('التحقق من الجداول خارج قائمة التقرير', _det.reason);
         } else if (_det.unlisted.length) {
           p(`🔴 **${_det.unlisted.length}** جدولاً موجود في قاعدة البيانات وغير مُسجَّل في TABLES: \`${_det.unlisted.join('`، `')}\` — **لا يدخل النسخة الاحتياطية إطلاقاً**. أضِفه إلى TABLES في settings.js.`);
         } else {
@@ -5057,8 +5064,7 @@ async function exportMonthlyReviewMD() {
           p(`**${rows.length}** إشارة مُتابَعة على **${_rdTk.length}** رمزاً.`);
         } else { p('_السجل موجود وفارغ من القراءات._'); }
       } else {
-        p('_لا قراءات مسجَّلة بعد._ تُسجَّل تلقائياً عند كل تشغيل لمحرّك القرار.');
-        noteMissing('القراءات المؤكِّدة (م.43)', 'فارغة — لا إشارة متوسطة أو قوية تنتظر تأكيداً.');
+        p('_لا قراءات تأكيد محفوظة (م.43)._ هذا وصف لحالة السجل، وتظهر الإشارات الحالية في قسم محرّك القرار.');
       }
 
       // ── 40.2 سجلّ التدقيق (م.72) ──
