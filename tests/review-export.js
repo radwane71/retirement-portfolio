@@ -20,8 +20,9 @@ const tables = {
   dividends: [{ id: 1, ticker: '2222', date: '2023-01-06', amount: 5, year: 2023, month: 1, is_archived: false },
     { id: 2, ticker: '2222', date: '2021-01-01', amount: 3, is_archived: true, notes: 'ARCHIVED_FIXTURE' }],
   cashflow_entries: [{ id: 1, date: '2022-12-30', type: 'deposit', amount: 400, is_archived: false }],
-  stock_targets: [{ id: 1, ticker: '2222', target_pct: 10 }],
-  sector_targets: [{ id: 1, sector: 'الطاقة', target_pct: 20 }],
+  stock_targets: [{ id: 1, ticker: '2222', target_pct: 100 },
+    { id: 2, ticker: '4344', target_pct: 3 }],
+  sector_targets: [{ id: 1, sector: 'الطاقة', target_pct: 100 }],
   review_log_attachments: [{ id: 1, filename: 'fixture.txt', content: 'data:text/plain;base64,' + 'eA=='.repeat(300) }],
   user_settings: Object.entries({
     price_history_v1: { bySymbol: { '2222': { p: [['2023-01-02', 10], ['2023-01-03', 11.123456789],
@@ -31,6 +32,10 @@ const tables = {
     forecast_plans_v1: [{ id: 1, baseYear: 2023, schemaVersion: 3, notes: 'SAVED_PLAN_FIXTURE',
       inp: { startValue: 350, horizonYears: 1, goalAmount: 1000, goalType: 'portfolio_value', reinvest: true },
       scenario: { capRate: 0.05, divRate: 0.04 }, requiredPMT: 75, path: [{ y: 1, value: 1000 }] }],
+    decision_engine_v1: {
+      '2222': { assetType: 'normal', note: 'CURRENT_DECISION_FIXTURE' },
+      '4344': { assetType: 'reit', note: 'HISTORICAL_DECISION_FIXTURE' },
+    },
   }).map(([key, value]) => ({ key, value: JSON.stringify(value), updated_at: '2023-01-10' })),
   support_tickets: Array.from({ length: 1002 }, (_, i) => ({ id: i + 1, notes: 'SUPPORT_FIXTURE_' + (i + 1) })),
 };
@@ -100,6 +105,17 @@ async function exportWithFailure(failure) {
   assert.ok(!normal.text.includes('| stock_targets | قيمة غير محفوظة'), 'stock targets come from their table');
   const sources = normal.text.split('<a id="missing-sources"></a>').at(-1);
   assert.ok(!sources.includes('القراءات المؤكِّدة (م.43)'), 'empty readings ledger is not a failed source');
+  assert.ok(normal.text.includes('CURRENT_DECISION_FIXTURE'), 'current decision input remains in the active section');
+  assert.ok(normal.text.includes('4344 | سجل قديم — ليس حيازة حالية ولا هدفاً'),
+    'stale decision input is labelled historical instead of looking active');
+  assert.ok(normal.text.includes('HISTORICAL_DECISION_FIXTURE'),
+    'historical decision input is preserved in the raw settings appendix');
+  assert.ok(normal.text.includes('مجموع أهداف الأسهم 100.00%'),
+    'current target total excludes orphan historical target rows');
+  assert.ok(!normal.text.includes('مجموع أهداف الأسهم = **103.00%**'),
+    'orphan historical target does not create a false 103% warning');
+  assert.ok(normal.text.includes('4344 (3.00%)'),
+    'orphan target is disclosed as historical instead of deleted');
   for (const expected of ['العائد لكل سنة', 'التسعير عند الدخول', 'التسلسل الشهري',
     'جودة التوزيعات حسب صفحة الأرباح', 'خطط الوصول إلى الأهداف', 'SAVED_PLAN_FIXTURE',
     'إعادة التوازن وتوزيع الضخ الشهري', 'محاكاة مونت كارلو من مدخلات الخطة', 'إسقاط المحفظة الحالي',

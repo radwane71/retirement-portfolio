@@ -1569,7 +1569,7 @@ async function exportMonthlyReviewMD() {
 
     setStatus('md-export-status', 'info', 'جارٍ تحميل البيانات…');
     const [holdings, rawTransactions, rawDividendRecords, rawCashflows, snapshots,
-           assets, liabilities, realEstate, stockTargets, sectorTargets,
+           assets, liabilities, realEstate, rawStockTargets, sectorTargets,
            watchlist, tasks, userStocks, reviewLog, portfolioCashRows,
            reviewAttachments] = await Promise.all([
       fetchTable('holdings'),
@@ -1601,6 +1601,19 @@ async function exportMonthlyReviewMD() {
     const cashflows = rawCashflows.filter(c => c.is_archived === false);
     const dividendAsOf = new Date();
     const dividends = dividendRecords.filter(d => dividendFlowDate(d, dividendAsOf));
+
+    // صفحة الأهداف تعرض وتحفظ فقط: الحيازات الحالية + أسهم user_stocks المخططة.
+    // قد يبقى في stock_targets صف قديم بعد بيع سهم وحذفه من user_stocks (مثل 4344)،
+    // ولا يجوز أن يرفع مجموع الأهداف الحالية إلى 103% أو يدخل خطط القرار. نحفظ الصف
+    // تاريخياً في الجدول والملحق الخام، ونستبعده فقط من نطاق الحساب الحالي.
+    const currentTargetTickers = new Set([
+      ...holdings.map(h => String(h.ticker || '').trim().toUpperCase()),
+      ...userStocks.map(s => String(s.ticker || '').trim().toUpperCase()),
+    ].filter(Boolean));
+    const stockTargets = rawStockTargets.filter(t =>
+      currentTargetTickers.has(String(t?.ticker || '').trim().toUpperCase()));
+    const historicalStockTargets = rawStockTargets.filter(t =>
+      !currentTargetTickers.has(String(t?.ticker || '').trim().toUpperCase()));
 
     // النقد غير المستثمر (صف واحد عادةً)
     const portfolioCash = portfolioCashRows.reduce((s, c) => s + (+c.amount || 0), 0);
@@ -2213,6 +2226,11 @@ async function exportMonthlyReviewMD() {
     await tick('أهداف الأوزان');
     h2('7. أهداف الأوزان (Targets)');
     p('الأوزان المستهدفة لكل سهم وقطاع. الوزن الحالي محسوب من القيمة السوقية الحالية.');
+    if (historicalStockTargets.length) {
+      p(`> ℹ️ **استُبعد ${historicalStockTargets.length} صف هدف قديم من الحساب الحالي:** `
+        + historicalStockTargets.map(t => `${t.ticker} (${PCT(+t.target_pct || 0)})`).join('، ')
+        + '. الرمز ليس حيازة حالية ولا سهماً مخططاً في قاعدة أسهمك؛ بقي الصف محفوظاً في البيانات الخام ولم يُحذف.');
+    }
     if (targetsReview) {
       h3('إعادة التوازن وتوزيع الضخ الشهري');
       p('سيناريو مراجعة بمبلغ ' + SAR(targetsReview.budget) + ' ر.س من ' + targetsReview.budgetSource
@@ -3543,14 +3561,32 @@ async function exportMonthlyReviewMD() {
       // المدخلات اليدوية المحفوظة للمحرّك
       if (deCfg && typeof deCfg === 'object' && Object.keys(deCfg).length) {
         h3('المدخلات اليدوية المحفوظة للمحرّك (لكل رمز)');
-        p('قرارات المالك اليدوية المحفوظة لكل سهم (نوع الأصل، علم القيادي، حالة الاستدامة، القيمة العادلة اليدوية، الملاحظات).');
+        p('قرارات المالك اليدوية المحفوظة للأسهم الحالية أو الموجودة في أهداف الأسهم (نوع الأصل، علم القيادي، حالة الاستدامة، القيمة العادلة اليدوية، الملاحظات).');
+        const currentDecisionTickers = new Set([
+          ...holdings.map(h => String(h.ticker || '').trim().toUpperCase()),
+          ...stockTargets.map(t => String(t.ticker || '').trim().toUpperCase()),
+        ].filter(Boolean));
+        const currentDecisionCfg = [];
+        const historicalDecisionCfg = [];
         Object.entries(deCfg).forEach(([tk, cfg]) => {
+          const row = [tk, cfg];
+          (currentDecisionTickers.has(String(tk).trim().toUpperCase())
+            ? currentDecisionCfg : historicalDecisionCfg).push(row);
+        });
+        currentDecisionCfg.forEach(([tk, cfg]) => {
           if (!cfg || typeof cfg !== 'object') return;
           const pairs = Object.entries(cfg)
             .filter(([, v]) => v != null && v !== '')
             .map(([k, v]) => [k, cell(typeof v === 'object' ? JSON.stringify(v) : v)]);
           if (pairs.length) { p(`**${tk}:**`); p(mdTable(['الحقل','القيمة'], pairs)); }
         });
+        if (!currentDecisionCfg.length) p('_لا توجد مدخلات يدوية لرمز حالي أو مستهدف._');
+        if (historicalDecisionCfg.length) {
+          h3('مدخلات قديمة لرموز غير حالية وغير مستهدفة — محفوظة للتاريخ');
+          p('هذه الرموز لا تدخل قرارات المحفظة الحالية. بقيت إعداداتها القديمة محفوظة حتى لا نفقد سياق المراجعات السابقة، وتظهر تفاصيلها كاملة في ملحق البيانات الخام.');
+          p(mdTable(['الرمز','الحالة'], historicalDecisionCfg.map(([tk]) =>
+            [tk, 'سجل قديم — ليس حيازة حالية ولا هدفاً'])));
+        }
       }
 
       // ── م.45 · م.60 — قائمة الخروج المؤجل ──────────────────────────
@@ -4825,7 +4861,7 @@ async function exportMonthlyReviewMD() {
       dumpTable('nw_assets — الأصول', assets);
       dumpTable('nw_liabilities — الالتزامات', liabilities);
       dumpTable('real_estate — العقارات', realEstate);
-      dumpTable('stock_targets — أهداف الأسهم', stockTargets);
+      dumpTable('stock_targets — أهداف الأسهم (كامل السجل، بما فيه الصفوف القديمة)', rawStockTargets);
       dumpTable('sector_targets — أهداف القطاعات', sectorTargets);
       dumpTable('watchlist — قائمة المراقبة', watchlist);
       dumpTable('portfolio_tasks — المهام', tasks);
