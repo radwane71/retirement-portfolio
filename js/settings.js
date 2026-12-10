@@ -301,6 +301,26 @@ function isExcludedLsKey(k) {
 async function init() {
   const user = await requireAuth();
   if (!user) return;
+  const pinForm = document.getElementById('portfolio-pin-settings');
+  pinForm?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = pinForm.querySelector('button');
+    const status = pinForm.querySelector('[role="status"]');
+    if (button.disabled) return;
+    const newPin = normalizePin(pinForm.elements.newPin.value);
+    if (newPin !== normalizePin(pinForm.elements.confirmPin.value)) {
+      status.textContent = 'الرمزان غير متطابقين.';
+      return;
+    }
+    button.disabled = true;
+    const result = await portfolioPin('change', {
+      pin: normalizePin(pinForm.elements.currentPin.value),
+      new_pin: newPin
+    });
+    button.disabled = false;
+    status.textContent = result === 'ok' ? 'تم تغيير رمز PIN.' : pinMessages[result] || pinMessages.unavailable;
+    if (result === 'ok') pinForm.reset();
+  });
   setActiveNav('nav-settings');
   loadAlertThresholds();
   refreshEmergencySection();

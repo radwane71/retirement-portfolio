@@ -2222,3 +2222,20 @@ details.card > summary.section-header::marker{content:''}
 @media (prefers-reduced-motion: reduce) {
   .fold > summary::after { transition: none; }
 }
+
+.portfolio-pin-dialog {
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+  color: var(--text);
+  padding: 24px;
+}
+.portfolio-pin-dialog::backdrop {
+  background: rgb(0 0 0 / 48%);
+  backdrop-filter: blur(10px);
+}
+.portfolio-pin-dialog form { display: grid; gap: 10px; }
+.portfolio-pin-dialog input { display: block; width: 100%; }
+.portfolio-pin-dialog [hidden] { display: none; }

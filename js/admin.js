@@ -9,8 +9,7 @@ let currentAdmin  = null;
 
 // ── Bootstrap ─────────────────────────────────────────────────
 (async () => {
-  const { data: { session } } = await supabaseClient.auth.getSession();
-  if (!session) { window.location.href = 'index.html'; return; }
+  if (!await requireAuth()) return;
 
   const { data: { user } } = await supabaseClient.auth.getUser();
   // AUDIT-FIX: gate on app_metadata (server-set) not user_metadata (user-writable). UI gate only — real enforcement is RLS via public.is_admin().

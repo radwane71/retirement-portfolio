@@ -2,6 +2,8 @@ async function requireAuth() {
   const { data: { session } } = await supabaseClient.auth.getSession();
   if (!session) { window.location.href = 'index.html'; return null; }
 
+  if (!await requirePortfolioPin()) return null;
+
   const user = session.user;
   window._currentUserId = user.id;   // used by userLsKey() in utils.js
 
@@ -49,3 +51,119 @@ async function logout() {
   await supabaseClient.auth.signOut();
   window.location.href = 'index.html';
 }
+
+async function portfolioPin(action, fields = {}) {
+  try {
+    const { data, error } = await supabaseClient.rpc('portfolio_pin', { action, ...fields });
+    return error ? 'unavailable' : data;
+  } catch {
+    return 'unavailable';
+  }
+}
+
+const pinMessages = {
+  incorrect: 'رمز PIN غير صحيح.',
+  locked: 'توقفت المحاولات لمدة 15 دقيقة. حاول بعدها.',
+  format: 'أدخل أربعة أرقام.',
+  unavailable: 'تعذّر الاتصال بخدمة التحقق. حاول مرة أخرى.',
+  reset_unavailable: 'الرمز الأصلي يحتاج إلى إعداد على الخادم.',
+  denied: 'انتهت الجلسة. سجّل الدخول مرة أخرى.'
+};
+
+function normalizePin(value) {
+  return value.trim().replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) & 15));
+}
+
+async function requirePortfolioPin() {
+  const status = await portfolioPin('status');
+  if (status === 'ok') return true;
+
+  const dialog = document.createElement('dialog');
+  dialog.className = 'portfolio-pin-dialog';
+  dialog.setAttribute('aria-labelledby', 'portfolio-pin-title');
+  dialog.innerHTML = `
+    <h2 id="portfolio-pin-title">التحقق برمز PIN</h2>
+    <p data-pin-help></p>
+    <form>
+      <label>رمز PIN
+        <input class="form-input" type="password" name="pin" inputmode="numeric" maxlength="4" autocomplete="off" required>
+      </label>
+      <label data-confirm-label hidden>تأكيد الرمز
+        <input class="form-input" type="password" name="confirmation" inputmode="numeric" maxlength="4" autocomplete="off">
+      </label>
+      <p role="status" aria-live="polite"></p>
+      <button class="btn btn-primary" type="submit">تحقق</button>
+      <button class="btn btn-secondary" type="button" data-reset>إعادة ضبط PIN</button>
+      <button class="btn btn-secondary" type="button" data-logout>تسجيل الخروج</button>
+    </form>`;
+  document.body.append(dialog);
+  dialog.addEventListener('cancel', event => event.preventDefault());
+  const form = dialog.querySelector('form');
+  const pin = form.elements.pin;
+  const confirmation = form.elements.confirmation;
+  const message = dialog.querySelector('[role="status"]');
+  const reset = dialog.querySelector('[data-reset]');
+  const submit = form.querySelector('[type="submit"]');
+
+  let mode;
+  function setMode(next) {
+    mode = next;
+    const setup = mode === 'setup';
+    const ready = setup || mode === 'verify';
+    dialog.querySelector('[data-pin-help]').textContent = setup
+      ? 'اختر رمز PIN من أربعة أرقام.' : 'أدخل رمز PIN لفتح الموقع.';
+    dialog.querySelector('[data-confirm-label]').hidden = !setup;
+    confirmation.required = setup;
+    pin.hidden = !ready;
+    pin.required = ready;
+    reset.hidden = mode !== 'verify';
+    submit.textContent = setup ? 'حفظ وفتح الموقع' : ready ? 'تحقق' : 'إعادة المحاولة';
+  }
+  setMode(status);
+  message.textContent = pinMessages[status] || '';
+  dialog.showModal();
+  dialog.querySelector('[data-logout]').addEventListener('click', logout);
+
+  return new Promise(resolve => {
+    function busy(value) {
+      submit.disabled = value;
+      reset.disabled = value;
+    }
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const code = normalizePin(pin.value);
+      if (mode === 'setup' && code !== normalizePin(confirmation.value)) {
+        message.textContent = 'الرمزان غير متطابقين.';
+        return;
+      }
+      busy(true);
+      const result = ['setup', 'verify'].includes(mode)
+        ? await portfolioPin(mode, { pin: code }) : await portfolioPin('status');
+      busy(false);
+      if (result === 'ok') {
+        dialog.remove();
+        resolve(true);
+        return;
+      }
+      if (result === 'setup' || result === 'verify') setMode(result);
+      message.textContent = pinMessages[result] || '';
+      form.reset();
+      pin.focus();
+    });
+    reset.addEventListener('click', async () => {
+      if (reset.disabled || !window.confirm('إرجاع PIN إلى الرمز الأصلي؟')) return;
+      busy(true);
+      const result = await portfolioPin('reset');
+      busy(false);
+      form.reset();
+      message.textContent = result === 'reset'
+        ? 'تمت إعادة الضبط. أدخل الرمز الأصلي للتحقق.' : pinMessages[result] || '';
+      pin.focus();
+    });
+  });
+}
+
+window.addEventListener?.('pageshow', event => {
+  if (event.persisted) window.location.reload();
+});
