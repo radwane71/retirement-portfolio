@@ -192,6 +192,15 @@ async function requirePortfolioPin() {
       form.reset();
       pin.focus();
     });
+    function submitCompletePin(event) {
+      if (event.isComposing || submit.disabled || !/^[0-9]{4}$/.test(normalizePin(pin.value))) return;
+      const ready = mode === 'verify' ||
+        (mode === 'setup' && /^[0-9]{4}$/.test(normalizePin(confirmation.value)));
+      if (ready) form.requestSubmit();
+    }
+    pin.addEventListener('input', submitCompletePin);
+    confirmation.addEventListener('input', submitCompletePin);
+
     reset.addEventListener('click', async () => {
       if (reset.disabled || !window.confirm('إرجاع PIN إلى الرمز الأصلي؟')) return;
       busy(true);

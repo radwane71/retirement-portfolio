@@ -2224,7 +2224,11 @@ details.card > summary.section-header::marker{content:''}
 }
 
 .portfolio-pin-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
   width: min(440px, calc(100% - 32px));
+  height: fit-content;
   max-height: calc(100% - 32px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
