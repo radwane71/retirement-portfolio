@@ -14,6 +14,11 @@ create table if not exists portfolio_security.unlocked_sessions (
   user_id uuid not null references auth.users(id) on delete cascade
 );
 
+alter table portfolio_security.pins enable row level security;
+alter table portfolio_security.unlocked_sessions enable row level security;
+revoke all on schema portfolio_security from public, anon, authenticated;
+revoke all on all tables in schema portfolio_security from public, anon, authenticated;
+
 create or replace function public.portfolio_pin(action text, pin text default null, new_pin text default null)
 returns text
 language plpgsql security definer set search_path = ''
