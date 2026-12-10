@@ -74,9 +74,47 @@ function normalizePin(value) {
   return value.trim().replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) & 15));
 }
 
+const pinNavigationKey = 'portfolio-pin-next-page';
+
+function consumePinNavigation() {
+  try {
+    const target = sessionStorage.getItem(pinNavigationKey);
+    sessionStorage.removeItem(pinNavigationKey);
+    return target === window.location.pathname;
+  } catch {
+    return false;
+  }
+}
+
+function rememberPinNavigation() {
+  document.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0 ||
+        event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest?.('a[href]');
+    if (!link || link.hasAttribute('download') ||
+        (link.target && link.target !== '_self')) return;
+    const target = new URL(link.href);
+    if (target.origin !== window.location.origin ||
+        target.pathname === window.location.pathname ||
+        target.pathname.endsWith('/index.html') ||
+        !target.pathname.endsWith('.html')) return;
+
+    // Pass verification only if this same-tab link actually leaves the page.
+    const pass = () => {
+      try { sessionStorage.setItem(pinNavigationKey, target.pathname); } catch {}
+    };
+    window.addEventListener('pagehide', pass, { once: true });
+    setTimeout(() => window.removeEventListener('pagehide', pass), 1500);
+  });
+}
+
 async function requirePortfolioPin() {
+  const continuing = consumePinNavigation();
   const status = await portfolioPin('status');
-  if (status === 'ok') return true;
+  if (status === 'ok' && continuing) {
+    rememberPinNavigation();
+    return true;
+  }
 
   const dialog = document.createElement('dialog');
   dialog.className = 'portfolio-pin-dialog';
@@ -119,7 +157,7 @@ async function requirePortfolioPin() {
     reset.hidden = mode !== 'verify';
     submit.textContent = setup ? 'حفظ وفتح الموقع' : ready ? 'تحقق' : 'إعادة المحاولة';
   }
-  setMode(status);
+  setMode(status === 'ok' ? 'verify' : status);
   message.textContent = pinMessages[status] || '';
   dialog.showModal();
   dialog.querySelector('[data-logout]').addEventListener('click', logout);
@@ -138,14 +176,17 @@ async function requirePortfolioPin() {
         return;
       }
       busy(true);
-      const result = ['setup', 'verify'].includes(mode)
+      const submittingPin = ['setup', 'verify'].includes(mode);
+      const result = submittingPin
         ? await portfolioPin(mode, { pin: code }) : await portfolioPin('status');
       busy(false);
-      if (result === 'ok') {
+      if (result === 'ok' && submittingPin) {
+        rememberPinNavigation();
         dialog.remove();
         resolve(true);
         return;
       }
+      if (result === 'ok') setMode('verify');
       if (result === 'setup' || result === 'verify') setMode(result);
       message.textContent = pinMessages[result] || '';
       form.reset();
