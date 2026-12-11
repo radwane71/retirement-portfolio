@@ -1,0 +1,48 @@
+name: SAHMK Free acceptance probe
+on:
+  push:
+    branches: [codex/sahmk-free-probe]
+permissions: {}
+concurrency: sahmk-free-acceptance-probe
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check delayed quotes and history entitlement
+        env:
+          SAHMK_API_KEY: ${{ secrets.SAHMK_API_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          const key = process.env.SAHMK_API_KEY;
+          if (!key) { console.error('Repository secret unavailable'); process.exit(1); }
+          const symbols = '1010 1150 1180 2010 2222 2270 2284 2310 3030 3040 4001 4002 4164 4321 4333 4342 5110 7010 7202'.split(' ');
+          const pause = () => new Promise(resolve => setTimeout(resolve, 7000));
+          let requests = 0, covered = 0;
+          async function get(path) {
+            if (requests++) await pause();
+            const response = await fetch('https://api.sahmk.sa/api/v1/' + path, { headers: { 'X-API-Key': key }, redirect: 'error', signal: AbortSignal.timeout(15000) });
+            const body = await response.json().catch(() => null);
+            const remaining = response.headers.get('x-ratelimit-remaining');
+            const code = body?.error?.code || body?.code;
+            return { status: response.status, body, code: /^[A-Z_]{3,32}$/.test(code || '') ? code : null, remaining: /^\d+$/.test(remaining || '') ? remaining : null };
+          }
+          for (const symbol of symbols) {
+            const r = await get('quote/' + symbol + '/?data_mode=delayed');
+            const q = r.body;
+            const valid = r.status === 200 && q?.symbol === symbol && Number.isFinite(q.price) && q.price > 0 && Number.isFinite(Date.parse(q.updated_at)) && q.is_delayed === true;
+            if (valid) covered++;
+            console.log(JSON.stringify({ kind:'quote', symbol, status:r.status, valid, market_at:valid ? q.updated_at : null, remaining:r.remaining }));
+            if ([401,403,429].includes(r.status)) break;
+          }
+          if (covered > 0) {
+            for (const symbol of ['1180', ...symbols.filter(s => s !== '1180')]) {
+              const r = await get('historical/' + symbol + '/?adjustment=none&interval=1d&from=2026-08-20&to=2026-12-10&limit=100');
+              const rows = r.body?.data ?? r.body?.candles;
+              console.log(JSON.stringify({ kind:'history', symbol, status:r.status, code:r.code, rows:Array.isArray(rows) ? rows.length : null, remaining:r.remaining }));
+              if ([401,403,429].includes(r.status)) break;
+            }
+          }
+          console.log(JSON.stringify({ covered, expected:symbols.length, requests, checked_at:new Date().toISOString() }));
+          if (covered !== symbols.length) process.exitCode = 1;
+          NODE
