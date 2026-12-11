@@ -950,7 +950,8 @@ function switchYieldTab(tab) {
     const key = { yoc: 'ttmYoc', market: 'ttmYield', fwd: 'forwardYoc' }[tab];
     const metric = s.financial.metrics[key];
     setText('yield-tab-label', FinancialData.names[key]);
-    setText('stat-div-yield', metric.value == null ? 'غير مكتمل' : metric.value.toFixed(2) + '%');
+    const label = FinancialData.statusLabel[metric.status];
+    setText('stat-div-yield', metric.value == null ? label : metric.value.toFixed(2) + '%');
     setText('stat-div-yield-sub', 'التغطية ' + (100 * metric.coverage).toFixed(1) + '%');
     return;
   }

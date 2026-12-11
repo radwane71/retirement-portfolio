@@ -68,6 +68,7 @@ Deno.serve(async (req) => {
     let wantTasi = false
     let wantFund = false
     let wantPrices = false
+    let readOnly = false
     let tasiRange = TASI_DEFAULT_RANGE
     try {
       const body = await req.json()
@@ -79,6 +80,7 @@ Deno.serve(async (req) => {
       wantTasi = body?.tasiHistory === true
       wantFund = body?.fundamentals === true
       wantPrices = body?.priceHistory === true
+      readOnly = body?.readOnly === true
       // الأمان: المدى لا يُمرَّر للرابط إلا بعد مطابقته لقائمة بيضاء (نفس نمط تصفية الرموز)
       if (typeof body?.range === 'string' && TASI_RANGES.has(body.range)) tasiRange = body.range
     } catch (_) { /* لا جسم / ليس JSON — تجاهل */ }
@@ -348,19 +350,19 @@ Deno.serve(async (req) => {
     }
 
     // ── جلب أسهم المستخدم ────────────────────────────────────────
-    const hRes    = await fetch(
+    const hRes    = readOnly ? null : await fetch(
       `${SUPABASE_URL}/rest/v1/holdings?select=ticker,price_manual&user_id=eq.${userId}`,
       { headers: { Authorization: `Bearer ${SERVICE_KEY}`, apikey: SERVICE_KEY } }
     )
     // AUDIT-FIX: فشل جلب holdings كان يمر لـ .json() فيرمي TypeError → 500 بلا CORS
-    if (!hRes.ok) {
+    if (hRes && !hRes.ok) {
       const txt = await hRes.text()
       console.log('holdings fetch failed:', hRes.status, txt.slice(0, 300))
       return new Response(JSON.stringify({ updated: 0, message: `holdings ${hRes.status}` }), {
         status: 500, headers: { ...cors, 'Content-Type': 'application/json' }
       })
     }
-    const holdings = await hRes.json()
+    const holdings = hRes ? await hRes.json() : []
 
     // مجموعة الرموز المملوكة (تُحدَّث في DB) ومجموعة الكل (تُجلب أسعارها)
     const heldTickers: string[] = (holdings || []).map((h: any) => h.ticker)

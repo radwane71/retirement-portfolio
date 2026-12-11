@@ -14,7 +14,7 @@ const approx = (a, b) => assert.ok(Math.abs(a - b) < 1e-5, a + ' expected ' + b)
 const evidence = { ticker: '1010', verification: 'verified', source_url: 'https://www.saudiexchange.sa/fixture',
   observed_on: '2026-12-11', source_updated_at: '2026-12-11T00:00:00Z' };
 const asOf = '2026-12-11';
-const holding = { ticker: '1010', shares: 200, avg_price: 5, current_price: 6, price_as_of: asOf,
+const holding = { ticker: '1010', shares: 200, avg_price: 5.30, current_price: 6, price_as_of: asOf,
   price_updated_at: '2026-12-11T03:00:00Z' };
 const tx = (type, date, shares, total, price = total / shares) =>
   ({ ticker: '1010', type, date, shares, total, price, commission: 0, vat: 0 });
@@ -46,8 +46,8 @@ approx(metrics.dpsGrowth[1].value, 100); // 1 regular normalized vs 0.50; specia
 assert.equal(metrics.personalGrowth.value, 100);
 approx(metrics.forwardYield.value, 100 / 3);
 approx(metrics.ttmYield.value, 100 / 3);
-assert.equal(metrics.forwardYoc.value, 40);
-assert.equal(metrics.ttmYoc.value, 40);
+approx(metrics.forwardYoc.value, 400 / 1060 * 100);
+approx(metrics.ttmYoc.value, 400 / 1060 * 100);
 assert.equal(engine.calculate({ ...input, dividends: [] }).metrics.forward.value, 400);
 assert.equal(engine.calculate({ ...input, companyActions: null }).metrics.ttm.value, null);
 assert.equal(engine.calculate({ ...input, companyDividends: [] }).metrics.forward.value, null);

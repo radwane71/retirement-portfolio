@@ -37,26 +37,30 @@
     get('metrics').innerHTML = FinancialData.view({ metrics: { ...result.metrics, xirr } });
     const decisions = FinancialData.decisionInputs(data.holdings, issuer);
     table('companies', ['الرمز', 'دخل TTM', 'دخل Forward', 'تاريخ سعر السوق', 'الاستدامة', 'القيمة العادلة'], result.rows.map(r => {
-      const review = decisions[r.ticker]?.review;
-      const label = { incomplete: 'غير مكتمل', pass: 'اجتاز', watch: 'مراقبة', fail: 'لم يجتز', verified: 'موثق' };
+      const decision = decisions[r.ticker];
+      const label = { incomplete: 'غير مكتمل', pass: 'اجتاز', watch: 'مراقبة', fail: 'لم يجتز' };
+      const review = decision?.review;
       return [r.ticker, amount(r.ttm), amount(r.forward), r.price.marketDay || 'غير موثق',
-        label[review?.sustainability], label[review?.valuation]];
+        label[decision?.sustainability], review?.valuation === 'verified'
+          ? (review.valid_until >= input.asOf ? 'دليل تقييم مسجل' : 'انتهت صلاحية التقييم') : 'غير مكتمل'];
     }));
     const entitlementRows = [
       ...result.entitlements.receivables.map(d => [d, 'مستحق مثبت']),
       ...result.entitlements.future.map(d => [d, 'أحقية مستقبلية']),
-      ...result.entitlements.unresolved.map(d => [d, 'أحقية غير مكتملة']),
+      ...result.entitlements.settled.map(d => [d, 'مطابق لدفعة مستلمة']),
+      ...result.entitlements.unresolved.map(d => [d, d.reason === 'receipt-reconciliation-pending' ? 'مطابقة الدفعة معلّقة' : 'أحقية غير مكتملة']),
     ];
     table('announced', ['الرمز', 'الحالة', 'التوزيع للسهم', 'أحقية المستثمر', 'الدفع', 'المصدر'],
       entitlementRows.map(([d, state]) => [d.ticker, state, amount(d.dps), amount(d.amount), d.paid_on, d.source_url]));
-    get('cash').textContent = 'النقد المسجل ' + amount(check.cash.recorded) +
+    get('cash').textContent = FinancialData.statusLabel[check.cash.status] + ' · النقد المسجل ' + amount(check.cash.recorded) +
       (check.cash.assumedZeroOpening ? ' · النقد المستنتج بافتراض رصيد افتتاحي صفر ' : ' · النقد المستنتج ') +
       amount(check.cash.implied) + ' · الفرق ' + amount(check.cash.difference) +
       (xirr.cashSensitivity ? ' · XIRR بالنقد المستنتج ' + amount(xirr.cashSensitivity.alternativeXirr) + '%' : '') +
       (xirr.npvResidual != null ? ' · متبقي NPV ' + amount(xirr.npvResidual) : '');
     const holdingDiffs = check.holdingDiffs;
-    if (holdingDiffs?.length) table('holdings', ['الرمز', 'فرق الأسهم', 'فرق التكلفة'], holdingDiffs.map(r =>
-      [r.ticker, r.shares, amount(r.cost)]));
+    const costs = new Map(result.rows.map(r => [r.ticker, r.costCheck]));
+    if (holdingDiffs?.length) table('holdings', ['الرمز', 'فرق الأسهم', 'التكلفة المسجلة', 'التكلفة حسب الدفتر', 'فرق التكلفة'], holdingDiffs.map(r =>
+      [r.ticker, r.shares, amount(costs.get(r.ticker)?.recorded), amount(costs.get(r.ticker)?.ledger), amount(r.cost)]));
     else get('holdings').textContent = holdingDiffs ? 'الحيازات مطابقة لدفتر التطبيق' : 'مطابقة الحيازات غير متاحة';
     const transactions = check.transactionMismatches;
     get('transactions-status').textContent = transactions ? transactions.length + ' اختلافاً · ' +

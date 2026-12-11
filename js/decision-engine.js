@@ -481,11 +481,11 @@ function readingsFor(ticker, signalKey) {
 function sustainabilityOf(h) {
   if (decisionDataQuality) {
     const assessed = decisionDataQuality[h.ticker];
-    const status = assessed?.review.sustainability;
+    const status = assessed?.sustainability;
     if (status === 'fail') {
       return { status: 'watch', reason: 'مراجعة الشركة سلبية · يلزم تأكيد إشارة المحفظة وشروط الخروج', signalKeys: [] };
     }
-    if (!assessed?.allowed) return { status: 'unknown', reason: 'مدخلات مالية جوهرية غير مكتملة', signalKeys: [] };
+    if (!status || status === 'incomplete') return { status: 'unknown', reason: 'مراجعة الاستدامة غير مكتملة أو تحتاج تحديثاً', signalKeys: [] };
     return { status, reason: 'مراجعة استدامة موثقة', signalKeys: [] };
   }
   const cfg = engineCfg[h.ticker] || {};
@@ -760,7 +760,7 @@ function evaluateHolding(h, ctx) {
     entryPrice: zones?.accumulate ?? null,
     exitPrice:  zones?.liquidate  ?? null,
     gaps, specialNote: note,
-    fairValue: val && val.fair && (!decisionDataQuality || decisionDataQuality[h.ticker]?.allowed)
+    fairValue: val && val.fair && (!decisionDataQuality || decisionDataQuality[h.ticker]?.valuationApproved)
       ? val.fair.avg : null, valDate: val ? val.date : null,
     valFair: val && val.fair ? val.fair : null, valInputs: val ? val.inputs : null,
     valAgeDays: valAge, valStale, stabilizationFlag: val ? val.stabilizationFlag : null,
@@ -775,8 +775,7 @@ function evaluateHolding(h, ctx) {
       label: 'القرار غير مكتمل', severity: 'monitor', priority: 1.2, priceQualified: false,
       reason: 'يتطلب القرار أسعاراً سوقية حديثة ومؤرخة لجميع الحيازات لحساب الوزن' };
   }
-  if (decisionDataQuality && (!decisionBook || decisionBook.orderAmbiguities.some(r => r.ticker === h.ticker) ||
-      decisionBook.oversells.some(r => r.ticker === h.ticker))) {
+  if (decisionDataQuality && FinancialEngine.holdingCost(h, decisionBook).value == null) {
     return { ...base, action: 'monitor', label: 'تكلفة الحيازة غير مكتملة', severity: 'monitor', priority: 1.2,
       priceQualified: false, reason: 'يحتاج السهم مطابقة ترتيب التنفيذ وتكلفة الحيازة' };
   }
@@ -981,6 +980,10 @@ function evaluateHolding(h, ctx) {
       && price <= zones.accumulate
       && (hasExplicitTarget ? dev < -thr.green : weight < cap); // تحت الهدف، أو (بلا هدف) دون السقف
   if (inBuyZone) {
+    if (decisionDataQuality && !decisionDataQuality[h.ticker]?.allowed) {
+      return { ...base, action: 'monitor', label: 'التجميع غير مؤهل', severity: 'monitor', priority: 3,
+        reason: 'يتطلب التجميع بيانات توزيع وتقييم مكتملة والالتزام بالسقف وقائمة الخروج المؤجل' };
+    }
     if (!hasExplicitTarget) {
       // الهدف الفردي للسهم غير محدَّد، والشراء «مشروط مو آلي». بلا نسبة هدف
       // صريحة لا تُطلَق توصية تجميع آلية — يُعرَض كمرشّح مع إرشاد لضبط الهدف.

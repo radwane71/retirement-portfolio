@@ -88,15 +88,28 @@ const FinancialData = (() => {
       alternativeXirr: alternative.value, effect: result.value == null || alternative.value == null
         ? null : alternative.value - result.value } : null };
   }
-  function decisionInputs(holdings, sources, decisions = {}) {
-    const rows = fromSources(holdings, sources).rows;
-    const entries = rows.map(row => {
-      const review = FinancialEngine.companyReview(sources?.company_financial_reviews?.rows, row.ticker, day());
-      const context = { ...decisions[row.ticker], asOf: day() };
-      return [row.ticker, { review, row, allowed: FinancialEngine.mayAllocate(review, row, context) }];
+  function decisionInputs(holdings, sources, decisions = {}, planned = [], asOf = day()) {
+    const { rows, plannedRows } = fromSources(holdings, sources, { planned, asOf });
+    const entries = [...rows, ...plannedRows].map(row => {
+      const review = FinancialEngine.companyReview(sources?.company_financial_reviews?.rows, row.ticker, asOf);
+      const context = { ...decisions[row.ticker], asOf };
+      return [row.ticker, { review, row, sustainability: FinancialEngine.sustainabilityStatus(review, row),
+        valuationApproved: FinancialEngine.valuationApproved(review, row, context),
+        allowed: FinancialEngine.mayAllocate(review, row, context) }];
     });
     return Object.fromEntries(entries);
   }
+  async function plannedQuotes(client, holdings, stocks) {
+    const held = new Set(holdings.map(h => h.ticker));
+    const tickers = [...new Set(stocks.filter(h => !held.has(h.ticker)).map(h => h.ticker))];
+    if (!tickers.length) return {};
+    try {
+      const { data, error } = await client.functions.invoke('update-prices', { body: { tickers, readOnly: true } });
+      return error ? {} : Object.fromEntries(tickers.map(ticker => [ticker, {
+        current_price: data?.prices?.[ticker], price_as_of: data?.marketDates?.[ticker],
+      }]));
+    } catch (_) { return {}; }
+  }
   return { day, names, statusLabel, read, issuer, portfolioTable, portfolioEvidence, fromSources, view,
-    forwardView, decisionInputs, returnMetric };
+    forwardView, decisionInputs, returnMetric, plannedQuotes };
 })();

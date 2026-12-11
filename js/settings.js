@@ -1678,6 +1678,7 @@ async function exportMonthlyReviewMD() {
     const priceHistory = await syncedGet('price_history_v1', null);
     const forecastPlans = await syncedGet('forecast_plans_v1', []);
     const reviewData = {
+      plannedQuotes: await FinancialData.plannedQuotes(supabaseClient, holdings, userStocks),
       issuerSources, transactionCoverage, cashForReturn: portfolioCashRows.length === 1 ? portfolioCashRows[0].amount : null,
       holdings, transactions, dividendRecords, dividends, cashflows, snapshots, priceHistory,
       valuations, stockTargets, sectorTargets, tasks, reviewLog, retGoal, userStocks,

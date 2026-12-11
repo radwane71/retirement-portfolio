@@ -1298,6 +1298,7 @@ function renderDividendMetrics(reportOnly = false) {
     const fwdAnnDiv = forwardAnnualDiv(p.ticker);
     return {
       ticker: p.ticker, name: p.name, costBasis, fwdAnnDiv, divReceived: p.divReceived,
+      costStatus: corporate?.costCheck.status || 'incomplete',
       yoc: costBasis > 0 && fwdAnnDiv != null ? fwdAnnDiv / costBasis * 100 : null,
       curYield: corporate?.market > 0 && fwdAnnDiv != null ? fwdAnnDiv / corporate.market * 100 : null,
       totalSpent: p.buyCost,
@@ -1360,7 +1361,7 @@ function renderDividendMetrics(reportOnly = false) {
 
   // ── جدول التفاصيل لكل سهم ──
   const rows = open.map(p => {
-    const { costBasis, fwdAnnDiv, yoc, curYield, totalSpent, divROI, breakEvenYrs } = metricsOf(p);
+    const { costBasis, costStatus, fwdAnnDiv, yoc, curYield, totalSpent, divROI, breakEvenYrs } = metricsOf(p);
 
     const yocCls   = yoc == null ? 'text-muted' : yoc >= 8 ? 'text-success' : yoc >= 4 ? '' : 'text-danger';
     const divROICls = divROI == null ? 'text-muted' : divROI >= 50 ? 'text-success' : divROI >= 20 ? '' : 'text-muted';
@@ -1369,7 +1370,8 @@ function renderDividendMetrics(reportOnly = false) {
     return `<tr>
       <td><strong class="text-accent">${esc(p.ticker)}</strong></td>
       <td>${esc(p.name)}</td>
-      <td class="num bold ${yocCls}" title="التوزيع السنوي ${money(fwdAnnDiv)} ÷ تكلفة ${money(costBasis)}">${yoc != null ? yoc.toFixed(2) + '%' : '—'}</td>
+      <td class="num bold ${yocCls}" title="التوزيع السنوي ${money(fwdAnnDiv)} ÷ تكلفة ${money(costBasis)}">${yoc != null ? yoc.toFixed(2) + '%' :
+        FinancialData.statusLabel[costStatus === 'unreconciled' ? costStatus : 'incomplete']}</td>
       <td class="num ${curYield != null ? '' : 'text-muted'}">${curYield != null ? curYield.toFixed(2) + '%' : '—'}</td>
       <td class="num ${divROICls}" title="استردّ ${formatSAR(p.divReceived)} من ${formatSAR(totalSpent)}">${divROI != null ? divROI.toFixed(2) + '%' : '—'}</td>
       <td class="num ${beCls}" title="عند ${money(fwdAnnDiv)} / سنة، بلا نمو وبلا خصم ما استلمته سابقاً">${breakEvenYrs != null ? breakEvenYrs.toFixed(1) + ' سنة' : '—'}</td>
