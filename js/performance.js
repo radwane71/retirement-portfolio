@@ -2110,6 +2110,7 @@ function _sharesAtISO(ticker, iso) {
 // حتى تعمل مع _computeTWR بلا تغيير.
 function _dailyPortfolioSeries() {
   if (!_priceHist || !_priceHist.bySymbol) return null;
+  if (_priceHist.marketCoverage && _priceHist.marketCoverage.covered !== _priceHist.marketCoverage.expected) return null;
   const tickers = [...new Set((_tx || []).map(t => t.ticker).filter(Boolean))];
   const covered = tickers.filter(t => _priceMapOf(t));
   if (!covered.length) return null;

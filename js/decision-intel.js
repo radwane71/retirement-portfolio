@@ -1013,8 +1013,10 @@ window.DecisionIntel = (function () {
       if (f.error) throw new Error(f.error);
       if (!f.bySymbol || !Object.keys(f.bySymbol).length) throw new Error('لم تُرجِع الدالة أي رمز.');
 
-      FUND = f;
-      await saveUserSetting(FUND_KEY, f);
+      const merged = FinancialData.mergeProviderCache(FUND, f);
+      if (!merged) throw new Error('لم ترد بيانات صالحة، وتم الاحتفاظ بآخر جلب ناجح.');
+      await saveUserSetting(FUND_KEY, merged);
+      FUND = merged;
       const okCount = Object.values(f.bySymbol).filter(v => v && (v.eps != null || (v.dividends || []).length)).length;
       if (!o.silent) showToast(`✓ الأساسيات: ${okCount} من ${Object.keys(f.bySymbol).length} رمزاً`, 'success');
       compute(INTEL ? INTEL.errs : []);
@@ -1027,6 +1029,7 @@ window.DecisionIntel = (function () {
       if (btn) { btn.disabled = false; btn.textContent = '🔄 حدّث الأساسيات'; }
     } finally {
       FUND_BUSY = false;
+      if (btn) { btn.disabled = false; btn.textContent = '🔄 حدّث الأساسيات'; }
     }
   }
 

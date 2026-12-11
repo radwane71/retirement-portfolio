@@ -1676,7 +1676,7 @@ async function exportMonthlyReviewMD() {
     // الحساب يستخدم نفس الدوال التي تستخدمها صفحة الأداء.
     const valuations = await syncedGet('valuation_history_v1', []);
     const priceHistory = await FinancialData.marketPriceHistory(supabaseClient, transactions,
-      await syncedGet('price_history_v1', null));
+      await syncedGet('price_history_v1', null), issuerSources);
     const forecastPlans = await syncedGet('forecast_plans_v1', []);
     const reviewData = {
       plannedQuotes: await FinancialData.plannedQuotes(supabaseClient, holdings, userStocks),
@@ -3808,8 +3808,11 @@ async function exportMonthlyReviewMD() {
     const forward = FinancialData.forwardView(financial);
     const _fwd = { ...forward, rows: forward.breakdown };
     h3('المؤشرات المالية ومصادرها');
+    const vendorIncome = FinancialData.providerIncomeSummary(financial.providerIncome);
+    if (vendorIncome) p(vendorIncome);
     jsonBlock({ metrics: { ...financial.metrics, xirr: portfolioReturn }, companies: financial.rows,
-      sourceErrors: Object.fromEntries(Object.entries(issuerSources).map(([name, r]) => [name, r.error])) });
+      providerIncome: financial.providerIncome, marketHistoryCoverage: priceHistory?.marketCoverage,
+      sourceErrors: Object.fromEntries(Object.entries(issuerSources).map(([name, r]) => [name, r?.error])) });
 
     h3('العائد المعدَّل بالمخاطر');
     const risk = performanceReview?.risk;

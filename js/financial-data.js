@@ -10,6 +10,11 @@ const FinancialData = (() => {
   };
   const statusLabel = { calculated: 'محسوب', incomplete: 'غير مكتمل', provisional: 'مؤقت',
     unreconciled: 'غير مطابق محاسبياً', approved: 'معتمد' };
+  const qualityLabel = { official: 'موثق رسمياً', provider: 'بيانات مزود مالي', estimated: 'تقديري',
+    conflicting: 'متعارض', stale: 'قديم', missing: 'مفقود' };
+  const dayMs = 86400000;
+  const iso = value => /^\d{4}-\d{2}-\d{2}$/.test(value || '') && Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value;
   const day = () => new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
@@ -32,13 +37,86 @@ const FinancialData = (() => {
     } catch (error) { return { rows: null, error: error.message }; }
   }
   function fromSources(holdings, source = {}, input = {}) {
-    return FinancialEngine.calculate({ holdings, asOf: day(), ...input,
+    const asOf = input.asOf || day();
+    const result = FinancialEngine.calculate({ holdings, ...input, asOf,
       companyDividends: source.company_dividends?.rows,
       companyActions: source.company_actions?.rows, coverage: source.company_financial_coverage?.rows });
+    return { ...result, providerIncome: providerIncome(result.rows, source.providerFundamentals, asOf) };
   }
   async function issuer(client) {
-    return issuerLoad ??= Promise.all(issuerTables.map(async t => [t, await read(client, t)]))
-      .then(Object.fromEntries).finally(() => { issuerLoad = null; });
+    const provider = async () => {
+      try {
+        const { data } = await client.auth.getUser();
+        if (!data?.user?.id) return null;
+        const r = await client.from('user_settings').select('value').eq('user_id', data.user.id)
+          .eq('key', 'stock_fundamentals_v1').maybeSingle();
+        return r.error ? null : typeof r.data?.value === 'string' ? JSON.parse(r.data.value) : r.data?.value;
+      } catch (_) { return null; }
+    };
+    return issuerLoad ??= Promise.all([...issuerTables.map(async t => [t, await read(client, t)]),
+      provider().then(cache => ['providerFundamentals', cache])]).then(Object.fromEntries).finally(() => { issuerLoad = null; });
+  }
+  function mergeProviderCache(previous, next) {
+    if (!Number.isFinite(Date.parse(next?.fetchedAt)) || !next.bySymbol) return null;
+    const bySymbol = { ...previous?.bySymbol };
+    let successes = 0;
+    for (const [ticker, fresh] of Object.entries(next.bySymbol)) {
+      if (!fresh) continue;
+      const old = bySymbol[ticker] || {};
+      const on = { ...old, errors: fresh.errors };
+      const financial = !fresh.errors?.financials && !fresh.errors?.fatal &&
+        ['eps', 'bvps', 'dps', 'netIncome', 'sharesOutstanding'].some(k => Number.isFinite(fresh[k]));
+      const events = !fresh.errors?.dividends && !fresh.errors?.fatal &&
+        Array.isArray(fresh.dividends) && Array.isArray(fresh.splits);
+      if (financial || events) successes++;
+      if (financial) for (const [k, v] of Object.entries(fresh)) {
+        if (v != null && !['dividends','splits','errors','error','dpsFetchedAt','eventsFetchedAt'].includes(k)) on[k] = v;
+      }
+      if (events) Object.assign(on, { dividends: fresh.dividends, splits: fresh.splits, eventsFetchedAt: next.fetchedAt });
+      on.dpsFetchedAt = financial && Number.isFinite(fresh.dps) ? next.fetchedAt :
+        old.dpsFetchedAt ?? previous?.fetchedAt ?? null;
+      on.eventsFetchedAt ??= previous?.fetchedAt ?? null;
+      bySymbol[ticker] = on;
+    }
+    return successes ? { ...next, bySymbol } : null;
+  }
+  function providerIncome(rows, cache, asOf) {
+    const time = Date.parse(cache?.fetchedAt);
+    const observed = Number.isFinite(time) ? new Date(time + 3 * 3600000).toISOString().slice(0, 10) : null;
+    const usableCache = /^yahoo:quoteSummary\+chart$/.test(cache?.source || '') && observed && observed <= asOf;
+    const isStale = stamp => !Number.isFinite(Date.parse(stamp)) ||
+      Date.parse(asOf) - Date.parse(stamp) > 7 * dayMs;
+    const prior = new Date(asOf);
+    prior.setUTCFullYear(prior.getUTCFullYear() - 1);
+    const from = prior.toISOString().slice(0, 10);
+    const entries = rows.filter(r => r.shares > 0).map(r => {
+      const vendor = usableCache ? cache.bySymbol?.[r.ticker] : null;
+      const dps = vendor?.currency === 'SAR' && Number.isFinite(vendor.dps) && vendor.dps > 0 ? vendor.dps : null;
+      const dpsFetchedAt = dps === null ? null : vendor.dpsFetchedAt || cache.fetchedAt;
+      const events = vendor?.currency === 'SAR' && Array.isArray(vendor.dividends) ?
+        vendor.dividends.filter(d => iso(d.date) && d.date > from && d.date <= asOf &&
+          Number.isFinite(d.amount) && d.amount > 0) : [];
+      const chartDps = events.length ? events.reduce((sum, e) => sum + e.amount, 0) : null;
+      const conflict = dps !== null && ((r.forwardDps != null && Math.abs(dps - r.forwardDps) > 0.01) ||
+        (vendor.dividends?.length > 0 && chartDps === null));
+      return { ticker: r.ticker, approved: r.forward, approvedQuality: r.forward == null ? 'missing' : 'official',
+        dps, dpsFetchedAt, estimate: dps === null ? null : r.shares * dps,
+        quality: dps === null ? 'missing' : isStale(dpsFetchedAt) ? 'stale' : conflict ? 'conflicting' : 'provider',
+        chartDps, chartSubtotal: chartDps === null ? null : r.shares * chartDps,
+        chartQuality: chartDps === null ? 'missing' :
+          isStale(vendor.eventsFetchedAt || cache.fetchedAt) ? 'stale' : 'estimated' };
+    });
+    const usable = entries.filter(r => r.quality === 'provider');
+    return { entries, source: usableCache ? cache.source : null, fetchedAt: usableCache ? cache.fetchedAt : null,
+      covered: usable.length, expected: entries.length,
+      subtotal: usable.length ? usable.reduce((sum, r) => sum + r.estimate, 0) : null };
+  }
+  function providerIncomeSummary(m) {
+    if (!m?.expected) return '';
+    const formatted = m.subtotal === null ? 'غير متاح' : m.subtotal.toFixed(2) + ' ر.س';
+    const source = m.source ? ' · Yahoo Finance · جلب ' + m.fetchedAt.slice(0, 10) : '';
+    return 'تقدير الدخل السنوي من DPS المزود للحيازات المغطاة: ' + formatted +
+      ' · التغطية ' + m.covered + '/' + m.expected + source;
   }
   async function portfolioTable(client, table, { includeArchived = false } = {}) {
     try {
@@ -61,7 +139,8 @@ const FinancialData = (() => {
     return '<table><thead><tr><th>المؤشر</th><th>القيمة</th><th>الحالة</th><th>التغطية</th><th>المصدر</th><th>الفترة</th></tr></thead><tbody>' +
       rows.map(([label, m, unit]) => '<tr>' + [label, m.value == null ? 'غير مكتمل' : m.value.toFixed(2) + unit,
         statusLabel[m.status] || 'غير مكتمل', (100 * m.coverage).toFixed(1) + '%', m.source, `${m.from || '—'} → ${m.through || '—'}`]
-        .map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+        .map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>').join('') + '</tbody></table>' +
+      (result.providerIncome?.expected ? '<p>' + esc(providerIncomeSummary(result.providerIncome)) + '</p>' : '');
   }
   function forwardView(result) {
     return { total: result.metrics.forward.value, stale: [],
@@ -115,23 +194,90 @@ const FinancialData = (() => {
       }]));
     } catch (_) { return {}; }
   }
-  async function marketPriceHistory(client, transactions, legacy) {
+  function mergeMarketHistory(start, legacy, response, source) {
+    const calendar = response?.calendar;
+    if (!calendar || !iso(calendar.from) || !iso(calendar.through) || !iso(calendar.lastSession) ||
+        calendar.lastSession > calendar.through || !Array.isArray(calendar.closed)) return legacy;
+    const closed = new Set(calendar.closed);
+    const isSession = d => iso(d) && d >= calendar.from && d <= calendar.lastSession &&
+      new Date(d).getUTCDay() < 5 && !closed.has(d);
+    const range = from => {
+      const days = [];
+      for (let t = Date.parse(from); t <= Date.parse(calendar.lastSession); t += dayMs) {
+        const d = new Date(t).toISOString().slice(0, 10);
+        if (isSession(d)) days.push(d);
+      }
+      return days;
+    };
+    const points = (series, from) => {
+      const out = new Map(), ambiguous = new Set();
+      for (const [d, p] of series?.p || []) {
+        if (!isSession(d) || d < from || !Number.isFinite(p) || p <= 0 || ambiguous.has(d)) continue;
+        if (out.has(d) && out.get(d) !== p) {
+          out.delete(d);
+          ambiguous.add(d);
+        } else out.set(d, p);
+      }
+      return out;
+    };
+    const bySymbol = { ...legacy?.bySymbol }, gaps = {};
+    let covered = 0;
+    for (const [ticker, from] of start) {
+      const expected = from < calendar.from ? [] : range(from);
+      const old = legacy?.bySymbol?.[ticker];
+      const cached = points(old, from);
+      const candidates = response.series?.[ticker] || [];
+      let best = null;
+      for (const next of candidates) {
+        if (next.basis !== 'as_traded') continue;
+        const incoming = points(next, from);
+        if (!incoming.size) continue;
+        const first = [...incoming.keys()].sort()[0];
+        const overlap = [...incoming].filter(([d]) => cached.has(d));
+        const samePrices = overlap.every(([d, p]) => Math.abs(p - cached.get(d)) <= 0.011);
+        // Use the Yahoo Close cache only where verified action coverage excludes
+        // changes to the share basis and an overlap independently agrees.
+        const coveredActions = source.company_financial_coverage?.rows?.some(r => r.ticker === ticker &&
+          r.kind === 'actions' && r.verification === 'verified' && r.period_from <= from &&
+          r.period_through >= calendar.lastSession && r.source_url);
+        const noActions = coveredActions && Array.isArray(source.company_actions?.rows) &&
+          !source.company_actions.rows.some(r => r.ticker === ticker && r.effective_date >= from &&
+            r.effective_date <= calendar.lastSession && r.status !== 'cancelled');
+        const oldBasis = old?.basis || legacy?.basis;
+        const canJoin = samePrices && (oldBasis === 'as_traded' ||
+          ((!oldBasis || oldBasis === 'provider_close') && noActions && overlap.length >= 3));
+        const joined = new Map(canJoin ? [...cached].filter(([d]) => d < first) : []);
+        for (const [d, p] of incoming) joined.set(d, p);
+        const missing = expected.filter(d => !joined.has(d));
+        if (!best || missing.length < best.missing.length) best = { joined, missing, source: next.source };
+      }
+      if (best && expected.length >= 2 && !best.missing.length) {
+        const p = [...best.joined].sort(([a], [b]) => a.localeCompare(b));
+        bySymbol[ticker] = { p, last: calendar.lastSession, basis: 'as_traded', source: best.source };
+        covered++;
+      } else {
+        const missing = best?.missing ?? expected;
+        gaps[ticker] = { count: expected.length ? missing.length : null, first: missing[0] ?? null,
+          last: missing.at(-1) ?? null };
+      }
+    }
+    return { ...legacy, bySymbol, marketCoverage: { covered, expected: start.size, gaps, through: calendar.lastSession } };
+  }
+  async function marketPriceHistory(client, transactions, legacy, sources) {
     const start = new Map();
     for (const trade of transactions || []) {
-      if (!trade.is_archived && trade.ticker && trade.date &&
+      if (!trade.is_archived && trade.ticker && iso(trade.date) &&
           (!start.has(trade.ticker) || trade.date < start.get(trade.ticker))) start.set(trade.ticker, trade.date);
     }
     if (!start.size) return legacy;
     try {
       const response = await client.rpc('market_raw_history', { p_tickers: [...start.keys()],
         p_from: [...start.values()].sort()[0] });
-      const daily = response.data;
-      if (response.error || !daily || ![...start].every(([t, from]) =>
-        daily[t]?.basis === 'as_traded' && daily[t].p.length >= 2 && daily[t].p[0][0] <= from &&
-        (!legacy?.bySymbol?.[t]?.last || daily[t].last >= legacy.bySymbol[t].last))) return legacy;
-      return { bySymbol: daily, basis: 'as_traded' };
+      if (response.error || !response.data) return legacy;
+      return mergeMarketHistory(start, legacy, response.data, sources || await issuer(client));
     } catch (_) { return legacy; }
   }
   return { day, names, statusLabel, read, issuer, portfolioTable, portfolioEvidence, fromSources, view,
-    forwardView, decisionInputs, returnMetric, plannedQuotes, marketPriceHistory };
+    forwardView, decisionInputs, returnMetric, plannedQuotes, marketPriceHistory, qualityLabel, providerIncomeSummary,
+    mergeProviderCache };
 })();

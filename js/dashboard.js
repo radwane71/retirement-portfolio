@@ -1162,7 +1162,7 @@ function renderStats() {
     : `Forward · ≈ ${formatSAR(fwdIncome / 12)}/شهر`);
   const financialView = g('financial-metrics');
   if (financialView && s.financial) financialView.innerHTML = FinancialData.view({
-    metrics: { ...s.financial.metrics, xirr: s.xirrMetric },
+    ...s.financial, metrics: { ...s.financial.metrics, xirr: s.xirrMetric },
   });
 
   // إجمالي الأصول الاستثمارية

@@ -100,12 +100,14 @@ async function main() {
       } catch (error) { result.databaseError = error.message; }
     }
   };
-  await collect('aramco:2222:dividends', async () => {
-    if (imported) return aramcoRows(await readFile(imported, 'utf8'));
-    const reply = await request(aramcoUrl);
-    if (!reply.ok) throw Error('HTTP ' + reply.status);
-    return aramcoRows(await reply.text());
-  });
+  if (wanted.includes('2222') && kinds.includes('dividends')) {
+    await collect('aramco:2222:dividends', async () => {
+      if (imported) return aramcoRows(await readFile(imported, 'utf8'));
+      const reply = await request(aramcoUrl);
+      if (!reply.ok) throw Error('HTTP ' + reply.status);
+      return aramcoRows(await reply.text());
+    });
+  }
   if (apiKey) {
     for (const code of wanted) {
       for (const type of kinds) {
