@@ -317,6 +317,7 @@ Deno.serve(async (req) => {
       })
       return {
         fetchedAt: new Date().toISOString(), range,
+        source: 'yahoo:chart', basis: 'provider_close',
         bySymbol: Object.fromEntries(rows),
       }
     }

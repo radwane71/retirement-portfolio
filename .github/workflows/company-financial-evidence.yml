@@ -34,7 +34,7 @@ jobs:
           path: company-feed.json
           retention-days: 14
   collect:
-    if: vars.COMPANY_FINANCIAL_SOURCE_LIST != ''
+    if: vars.COMPANY_FINANCIAL_SOURCE_AUTHORIZED == 'true' && vars.COMPANY_FINANCIAL_SOURCE_LIST != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
