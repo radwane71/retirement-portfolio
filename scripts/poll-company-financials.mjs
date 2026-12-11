@@ -92,7 +92,8 @@ async function main() {
     if (devUrl) {
       try {
         const res = await request(new URL('/rest/v1/rpc/record_company_feed_poll', devUrl), {
-          method: 'POST', headers: { apikey: devKey, Authorization: 'Bearer ' + devKey, 'content-type': 'application/json' },
+          method: 'POST', headers: { apikey: devKey, 'content-type': 'application/json',
+            ...(!devKey.startsWith('sb_secret_') && { Authorization: 'Bearer ' + devKey }) },
           body: JSON.stringify({ p_feed: feed, p_digest: result.digest, p_payload: result.payload, p_error: result.error }),
         });
         if (!res.ok) throw Error('HTTP ' + res.status);

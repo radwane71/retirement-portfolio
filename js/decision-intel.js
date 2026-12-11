@@ -152,9 +152,10 @@ window.DecisionIntel = (function () {
 
   // عمر الأساسيات بالأيام (أو null إن لم تُجلب قط)
   function fundAgeDays() {
-    if (!FUND || !FUND.fetchedAt) return null;
-    const t = new Date(FUND.fetchedAt).getTime();
-    return isFinite(t) ? daysBetween(t, Date.now()) : null;
+    const times = Object.values(FUND?.bySymbol || {}).filter(Boolean)
+      .map(row => Date.parse(FinancialData.providerTimestamps(row, FUND.fetchedAt, FUND.schemaVersion === 2).financialsFetchedAt))
+      .filter(Number.isFinite);
+    return times.length ? daysBetween(Math.min(...times), Date.now()) : null;
   }
   // ① عمر المحفظة — تقويمي ومرجَّح بالتدفقات
   // العمر المرجَّح منقول حرفياً من js/forecast.js (capitalWeightedMonths):
@@ -831,7 +832,7 @@ window.DecisionIntel = (function () {
       <span class="ic">${age == null ? '⏳' : '🛰️'}</span>
       <div>${age == null
         ? 'أساسيات الشركات لم تُجلب بعد — تُجلب تلقائياً الآن في الخلفية، وتتحدّث كل ' + FUND_MAX_AGE_DAYS + ' أيام بلا تدخّل منك.'
-        : `آخر تحديث للأساسيات الإضافية قبل <b>${age} يوماً</b>.`}
+        : `أقدم أساسيات محفوظة جُلبت قبل <b>${age} يوماً</b>.`}
         <div class="mt-2"><button class="btn btn-secondary btn-sm" type="button"
           onclick="DecisionIntel.refreshFundamentals({btn:this})">🔄 حدّث الأساسيات</button></div>
         <div id="de-intel-fund-note" class="small" style="margin-top:6px"></div>

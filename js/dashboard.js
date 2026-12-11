@@ -284,7 +284,6 @@ function hasStalePrice() {
 
 // ── Auto Price Update (Supabase Edge Function) ────────────────
 let _priceRefreshTimer = null;
-let _lastPriceRefreshAt = 0;   // آخر استدعاء فعلي — يمنع التحديث المتكرر عند تبديل التبويبات
 
 let _refreshInFlight = false;
 async function refreshPrices(silent = false) {
@@ -295,7 +294,6 @@ async function refreshPrices(silent = false) {
   if (_refreshInFlight) return;
   _refreshInFlight = true;
   const btn = silent ? null : document.getElementById('refresh-prices-btn');
-  _lastPriceRefreshAt = Date.now();
   try {
     if (btn) { btn.disabled = true; btn.textContent = '⏳ جاري التحديث...'; }
 
@@ -348,8 +346,10 @@ async function refreshPrices(silent = false) {
 }
 
 function startPriceAutoRefresh() {
-  refreshPrices(true);
-  _priceRefreshTimer = setInterval(() => refreshPrices(true), 5 * 60 * 1000);
+  // Server jobs fetch market data. An open dashboard only reads saved prices.
+  _priceRefreshTimer = setInterval(() => {
+    if (!_refreshInFlight) reloadHoldings().then(renderAllCards).catch(console.warn);
+  }, 5 * 60 * 1000);
 }
 
 // ── إعادة رسم موحّدة لكل الكروت (AUDIT-FIX 2026-08: كانت كل نقطة تعديل
@@ -390,18 +390,11 @@ async function init() {
   applyReliabilityBadges();
   startPriceAutoRefresh();
 
-  // أوقف العداد عند إخفاء الصفحة — استأنفه عند العودة
-  // AUDIT-FIX 2026-08: حد أدنى 60 ثانية بين استدعاءات refreshPrices عند تبديل التبويبات
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       clearInterval(_priceRefreshTimer); _priceRefreshTimer = null;
     } else if (!_priceRefreshTimer) {
-      if (Date.now() - _lastPriceRefreshAt >= 60 * 1000) {
-        startPriceAutoRefresh();
-      } else {
-        // استأنف الدورة فقط دون استدعاء فوري
-        _priceRefreshTimer = setInterval(() => refreshPrices(true), 5 * 60 * 1000);
-      }
+      startPriceAutoRefresh();
     }
   });
 

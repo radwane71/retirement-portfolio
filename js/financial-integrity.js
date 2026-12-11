@@ -37,10 +37,13 @@
     get('metrics').innerHTML = FinancialData.view({ metrics: { ...result.metrics, xirr } });
     get('provider-summary').textContent = FinancialData.providerIncomeSummary(result.providerIncome);
     const quality = FinancialData.qualityLabel;
+    const fetched = (stamp, age) => stamp && (age == null ? stamp : `${stamp} · العمر ${age} يوم`);
     table('provider-income', ['الرمز', 'دخل Forward الموثق', 'DPS المزود', 'تقدير المزود السنوي',
-      'جودة التقدير', 'جلب DPS', 'مجموع أحداث المزود المرصودة × الأسهم', 'جودة مجموع الأحداث'], result.providerIncome.entries.map(r =>
+      'جودة التقدير', 'جلب DPS', 'جلب الأحداث', 'جلب الأساسيات', 'مجموع أحداث المزود المرصودة × الأسهم',
+      'جودة مجموع الأحداث'], result.providerIncome.entries.map(r =>
       [r.ticker, amount(r.approved), r.dps, amount(r.estimate), quality[r.quality],
-        r.dpsFetchedAt, amount(r.chartSubtotal), quality[r.chartQuality]]));
+        fetched(r.dpsFetchedAt,r.dpsAge), fetched(r.eventsFetchedAt,r.eventsAge),
+        fetched(r.financialsFetchedAt,r.financialsAge), amount(r.chartSubtotal), quality[r.chartQuality]]));
     const decisions = FinancialData.decisionInputs(data.holdings, issuer);
     table('companies', ['الرمز', 'دخل TTM', 'دفعات موثقة في النافذة، ر.س لكل سهم وقت الدفع', 'دخل الدفعات القابلة للمقارنة',
       'آخر اطلاع على الدفعات', 'دخل Forward',
@@ -109,11 +112,11 @@
         FinancialData.marketPriceHistory(supabaseClient, data.transactions, null, issuer),
       ]);
       if (runs.error) throw runs.error;
-      const fields = { ok:'نجاح', partial:'جزئي', failed:'فشل' };
+      const fields = { ok:'نجاح', partial:'جزئي', failed:'فشل', unconfigured:'غير مهيأة' };
       table('market-status', ['المهمة', 'المصدر', 'الحالة', 'آخر نجاح', 'آخر فشل', 'سجلات أضيفت أو حُدثت',
         'التغطية', 'أحدث جلسة في آخر جلب ناجح', 'عمر آخر جلسة بالأيام', 'سبب الفشل أو تفاصيل الجلب'],
       (runs.data || []).map(r => [r.task, r.source, fields[r.state], r.last_success, r.last_failure, r.changed,
-        (100 * r.covered / r.expected).toFixed(1) + '%', r.latest_session,
+        r.expected ? (100 * r.covered / r.expected).toFixed(1) + '%' : '—', r.latest_session,
         r.latest_session ? (Date.parse(input.asOf) - Date.parse(r.latest_session)) / 86400000 : null, r.detail]));
       const coverage = historical?.marketCoverage;
       if (coverage) {
@@ -144,9 +147,13 @@
         for (const row of settings.data) {
           const label = document.createElement('label');
           label.textContent = taskLabels[row.task] || row.task;
-          const input = document.createElement('input');
-          Object.assign(input, { type:'number', name:row.task, min:'5', max:'525600', required:true,
-            value: String(row.interval_minutes) });
+          const input = document.createElement(row.task === 'quotes' ? 'select' : 'input');
+          input.name = row.task;
+          if (row.task === 'quotes') {
+            input.add(new Option('أربع مرات في جلسة التداول', '90'));
+            input.add(new Option('مرة بعد الإغلاق', '1440'));
+          } else Object.assign(input, { type:'number', min:'5', max:'525600', required:true });
+          input.value = String(row.interval_minutes);
           label.append(input);
           get('market-fields').append(label);
         }

@@ -56,43 +56,73 @@ const FinancialData = (() => {
     return issuerLoad ??= Promise.all([...issuerTables.map(async t => [t, await read(client, t)]),
       provider().then(cache => ['providerFundamentals', cache])]).then(Object.fromEntries).finally(() => { issuerLoad = null; });
   }
+  const financialFields = ['eps','bvps','divYield','payoutRatio','roe','netIncome','fcfTotal',
+    'fcfPerShare','sharesOutstanding','currentPrice','netIncomeByYear'];
+  const hasFinancials = row => financialFields.some(key => Number.isFinite(row[key]) ||
+    (Array.isArray(row[key]) && row[key].length > 0));
+  const hasEvents = row => Array.isArray(row.dividends) && Array.isArray(row.splits);
+  function providerTimestamps(row, fetchedAt, migrated = false) {
+    function stamp(key, present) {
+      if (!present) return null;
+      // Legacy rows were written as one batch. Stamp them before a later batch
+      // changes the cache-level date, including rows absent from that batch.
+      const value = Object.hasOwn(row, key) ? row[key] : migrated ? null : fetchedAt;
+      return Number.isFinite(Date.parse(value)) ? value : null;
+    }
+    return { dpsFetchedAt: stamp('dpsFetchedAt', Number.isFinite(row.dps)),
+      eventsFetchedAt: stamp('eventsFetchedAt', hasEvents(row)),
+      financialsFetchedAt: stamp('financialsFetchedAt', hasFinancials(row)) };
+  }
   function mergeProviderCache(previous, next) {
     if (!Number.isFinite(Date.parse(next?.fetchedAt)) || !next.bySymbol) return null;
-    const bySymbol = { ...previous?.bySymbol };
+    const bySymbol = Object.fromEntries(Object.entries(previous?.bySymbol || {}).filter(([, old]) => old)
+      .map(([ticker, old]) => [ticker, { ...old, ...providerTimestamps(old, previous.fetchedAt, previous.schemaVersion === 2) }]));
     let successes = 0;
     for (const [ticker, fresh] of Object.entries(next.bySymbol)) {
       if (!fresh) continue;
       const old = bySymbol[ticker] || {};
       const on = { ...old, errors: fresh.errors };
-      const financial = !fresh.errors?.financials && !fresh.errors?.fatal &&
-        ['eps', 'bvps', 'dps', 'netIncome', 'sharesOutstanding'].some(k => Number.isFinite(fresh[k]));
-      const events = !fresh.errors?.dividends && !fresh.errors?.fatal &&
-        Array.isArray(fresh.dividends) && Array.isArray(fresh.splits);
-      if (financial || events) successes++;
-      if (financial) for (const [k, v] of Object.entries(fresh)) {
-        if (v != null && !['dividends','splits','errors','error','dpsFetchedAt','eventsFetchedAt'].includes(k)) on[k] = v;
+      const mayUpdate = at => !at || Date.parse(next.fetchedAt) > Date.parse(at);
+      const summary = !fresh.errors?.financials && !fresh.errors?.fatal;
+      const financial = summary && hasFinancials(fresh) && mayUpdate(old.financialsFetchedAt);
+      const dps = summary && Number.isFinite(fresh.dps) && mayUpdate(old.dpsFetchedAt);
+      const events = !fresh.errors?.dividends && !fresh.errors?.fatal && hasEvents(fresh) && mayUpdate(old.eventsFetchedAt);
+      if (financial || dps || events) {
+        successes++;
+        on.currency = fresh.currency ?? old.currency;
       }
+      if (financial) {
+        for (const key of financialFields) on[key] = fresh[key] ?? null;
+        on.financialsFetchedAt = next.fetchedAt;
+      }
+      if (dps) Object.assign(on, { dps: fresh.dps, dpsFetchedAt: next.fetchedAt });
       if (events) Object.assign(on, { dividends: fresh.dividends, splits: fresh.splits, eventsFetchedAt: next.fetchedAt });
-      on.dpsFetchedAt = financial && Number.isFinite(fresh.dps) ? next.fetchedAt :
-        old.dpsFetchedAt ?? previous?.fetchedAt ?? null;
-      on.eventsFetchedAt ??= previous?.fetchedAt ?? null;
-      bySymbol[ticker] = on;
+      bySymbol[ticker] = { ...on, ...providerTimestamps(on, null) };
     }
-    return successes ? { ...next, bySymbol } : null;
+    if (!successes) return null;
+    const fetchedAt = [previous?.fetchedAt, next.fetchedAt].filter(at => Number.isFinite(Date.parse(at)))
+      .sort((a,b) => Date.parse(a) - Date.parse(b)).at(-1);
+    return { ...next, fetchedAt, schemaVersion: 2, bySymbol };
   }
   function providerIncome(rows, cache, asOf) {
     const time = Date.parse(cache?.fetchedAt);
     const observed = Number.isFinite(time) ? new Date(time + 3 * 3600000).toISOString().slice(0, 10) : null;
     const usableCache = /^yahoo:quoteSummary\+chart$/.test(cache?.source || '') && observed && observed <= asOf;
-    const isStale = stamp => !Number.isFinite(Date.parse(stamp)) ||
-      Date.parse(asOf) - Date.parse(stamp) > 7 * dayMs;
+    const age = stamp => {
+      const t = Date.parse(stamp);
+      if (!Number.isFinite(t)) return null;
+      const observedDay = new Date(t + 3 * 3600000).toISOString().slice(0, 10);
+      return observedDay > asOf ? null : (Date.parse(asOf) - Date.parse(observedDay)) / dayMs;
+    };
+    const isStale = days => days === null || days > 7;
     const prior = new Date(asOf);
     prior.setUTCFullYear(prior.getUTCFullYear() - 1);
     const from = prior.toISOString().slice(0, 10);
     const entries = rows.filter(r => r.shares > 0).map(r => {
       const vendor = usableCache ? cache.bySymbol?.[r.ticker] : null;
       const dps = vendor?.currency === 'SAR' && Number.isFinite(vendor.dps) && vendor.dps > 0 ? vendor.dps : null;
-      const dpsFetchedAt = dps === null ? null : vendor.dpsFetchedAt || cache.fetchedAt;
+      const stamps = providerTimestamps(vendor || {}, cache?.fetchedAt, cache?.schemaVersion === 2);
+      const dpsAge = age(stamps.dpsFetchedAt), eventsAge = age(stamps.eventsFetchedAt);
       const events = vendor?.currency === 'SAR' && Array.isArray(vendor.dividends) ?
         vendor.dividends.filter(d => iso(d.date) && d.date > from && d.date <= asOf &&
           Number.isFinite(d.amount) && d.amount > 0) : [];
@@ -100,23 +130,27 @@ const FinancialData = (() => {
       const conflict = dps !== null && ((r.forwardDps != null && Math.abs(dps - r.forwardDps) > 0.01) ||
         (vendor.dividends?.length > 0 && chartDps === null));
       return { ticker: r.ticker, approved: r.forward, approvedQuality: r.forward == null ? 'missing' : 'official',
-        dps, dpsFetchedAt, estimate: dps === null ? null : r.shares * dps,
-        quality: dps === null ? 'missing' : isStale(dpsFetchedAt) ? 'stale' : conflict ? 'conflicting' : 'provider',
+        dps, ...stamps, dpsAge, eventsAge, financialsAge: age(stamps.financialsFetchedAt),
+        estimate: dps === null ? null : r.shares * dps,
+        quality: dps === null ? 'missing' : conflict ? 'conflicting' : isStale(dpsAge) ? 'stale' : 'provider',
         chartDps, chartSubtotal: chartDps === null ? null : r.shares * chartDps,
         chartQuality: chartDps === null ? 'missing' :
-          isStale(vendor.eventsFetchedAt || cache.fetchedAt) ? 'stale' : 'estimated' };
+          isStale(eventsAge) ? 'stale' : 'estimated' };
     });
     const usable = entries.filter(r => r.quality === 'provider');
+    const old = entries.filter(r => r.quality === 'stale');
     return { entries, source: usableCache ? cache.source : null, fetchedAt: usableCache ? cache.fetchedAt : null,
       covered: usable.length, expected: entries.length,
-      subtotal: usable.length ? usable.reduce((sum, r) => sum + r.estimate, 0) : null };
+      subtotal: usable.length ? usable.reduce((sum, r) => sum + r.estimate, 0) : null,
+      staleCovered: old.length, staleSubtotal: old.length ? old.reduce((sum, r) => sum + r.estimate, 0) : null };
   }
   function providerIncomeSummary(m) {
     if (!m?.expected) return '';
     const formatted = m.subtotal === null ? 'غير متاح' : m.subtotal.toFixed(2) + ' ر.س';
-    const source = m.source ? ' · Yahoo Finance · جلب ' + m.fetchedAt.slice(0, 10) : '';
+    const source = m.source ? ' · Yahoo Finance · آخر دفعة جلب ' + m.fetchedAt.slice(0, 10) : '';
     return 'تقدير الدخل السنوي من DPS المزود للحيازات المغطاة: ' + formatted +
-      ' · التغطية ' + m.covered + '/' + m.expected + source;
+      ' · التغطية ' + m.covered + '/' + m.expected + source +
+      (m.staleCovered ? ' · تقديرات قديمة ' + m.staleSubtotal.toFixed(2) + ' ر.س (' + m.staleCovered + '/' + m.expected + ')' : '');
   }
   async function portfolioTable(client, table, { includeArchived = false } = {}) {
     try {
@@ -279,5 +313,5 @@ const FinancialData = (() => {
   }
   return { day, names, statusLabel, read, issuer, portfolioTable, portfolioEvidence, fromSources, view,
     forwardView, decisionInputs, returnMetric, plannedQuotes, marketPriceHistory, qualityLabel, providerIncomeSummary,
-    mergeProviderCache };
+    mergeProviderCache, providerTimestamps };
 })();

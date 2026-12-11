@@ -3,7 +3,7 @@ const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
 
 (async () => {
-  const { tradeQuote, closeQuote, dailyRows, chooseQuotes } = await import('../scripts/refresh-market.mjs');
+  const { tradeQuote, closeQuote, dailyRows, chooseQuotes, pacedFreeQuotes, refreshState } = await import('../scripts/refresh-market.mjs');
   const { auditCache } = await import('../scripts/audit-market-cache.mjs');
   const now = Date.parse('2026-12-10T08:00:00Z');
   const calendar = { from:'2025-01-01', through:'2027-12-31', lastSession:'2026-12-09', closed:['2026-09-23'] };
@@ -27,6 +27,23 @@ const vm = require('node:vm');
   assert.equal(first.found[0].session_date,'2026-12-09');
   const failed = await chooseQuotes(['1180'],now,async () => ({ ...officialTrade, updated_at:null }),async () => ({ data:null }),calendar);
   assert.equal(failed.found.length, 0);
+  assert.equal(refreshState('unconfigured',0,19),'unconfigured');
+  assert.equal(refreshState('sahmk',0,19),'failed');
+  assert.equal(refreshState('aramco',1,19),'partial');
+  assert.equal(refreshState('q4',19,19),'ok');
+  const calls = [], delays = [];
+  const free = pacedFreeQuotes(async ticker => {
+    calls.push(ticker);
+    if (ticker === '2222') throw Error('HTTP 429');
+    return officialTrade;
+  }, async ms => delays.push(ms));
+  const attempts = await Promise.allSettled(['1180','2222','1010'].map(free));
+  assert.deepEqual(calls,['1180','2222']);
+  assert.deepEqual(delays,[7000]);
+  assert.deepEqual(attempts.map(a => a.status),['fulfilled','rejected','rejected']);
+  const observedLater = await chooseQuotes(['1180'],now,async () =>
+    ({ ...officialTrade, updated_at:'2026-12-10T08:01:00Z' }),null,calendar,() => now + 120000);
+  assert.equal(observedLater.found.length,1);
 
   const bars = [{ date:'2026-12-09', close:31, adjusted_close:28, is_final:true }];
   assert.equal(dailyRows(bars,'1180','sahmk','2026-12-01',calendar)[0].capital_adjusted_close,28);
@@ -82,6 +99,29 @@ const vm = require('node:vm');
   const failedCache = financial.mergeProviderCache(cache,{ ...merged,
     bySymbol:{ '1180':{ errors:{fatal:'HTTP 429'} } } });
   assert.equal(failedCache,null);
+  const dec1 = '2026-12-01T09:00:00Z', dec11 = '2026-12-11T09:00:00Z';
+  const legacy = { source:cache.source, fetchedAt:dec1,
+    bySymbol:{ '1180':{ currency:'SAR', eps:2, dps:1.25, dividends:[{ date:'2026-11-01', amount:.5 }], splits:[] },
+      '2222':{ currency:'SAR', eps:4, dps:1, dividends:[{ date:'2026-10-01', amount:.25 }], splits:[] } } };
+  const partial = financial.mergeProviderCache(legacy,{ source:cache.source, fetchedAt:dec11,
+    bySymbol:{ '2222':{ currency:'SAR', eps:5, errors:{ dividends:'HTTP 401' } } } });
+  assert.equal(partial.bySymbol['1180'].dpsFetchedAt,dec1);
+  assert.equal(partial.bySymbol['1180'].financialsFetchedAt,dec1);
+  assert.equal(partial.bySymbol['1180'].eventsFetchedAt,dec1);
+  assert.equal(partial.bySymbol['2222'].financialsFetchedAt,dec11);
+  assert.equal(partial.bySymbol['2222'].eventsFetchedAt,dec1);
+  assert.equal(partial.bySymbol['2222'].dpsFetchedAt,dec1);
+  const result = financial.fromSources([{ ticker:'1180',shares:40 }],
+    { providerFundamentals:partial },{ asOf:'2026-12-11' }).providerIncome;
+  assert.equal(result.entries[0].quality,'stale');
+  assert.equal(result.entries[0].dpsAge,10);
+  assert.equal(result.subtotal,null);
+  assert.equal(result.staleSubtotal,50);
+  const onlyDps = financial.mergeProviderCache(partial,{ source:cache.source, fetchedAt:dec11,
+    bySymbol:{ '2222':{ dps:1.2 } } });
+  assert.equal(onlyDps.bySymbol['2222'].dpsFetchedAt,dec11);
+  assert.equal(onlyDps.bySymbol['2222'].eventsFetchedAt,dec1);
+  assert.equal(onlyDps.bySymbol['1180'].dpsFetchedAt,dec1);
 
   const backup = { holdings:[{ ticker:'1010',price_updated_at:'2026-12-11T00:00:00Z' }],
     user_settings:[{ key:'stock_fundamentals_v1',value:{ bySymbol:{ '1010':{ dps:1.05,
