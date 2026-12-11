@@ -48,6 +48,7 @@ const cases = {
     assert.equal(accounting.cash.implied, null);
     assert.equal(accounting.cash.difference, null);
     const r = E.portfolioXirr({ ...input, cashflows: flows, cash: 1010,
+      opening: { date: '2025-12-11', cash: 0, investments: 0 },
       brokerVerified: true, accounting, solve: () => 30.5 });
     assert.equal(r.status, 'unreconciled');
   },

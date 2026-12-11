@@ -76,6 +76,7 @@ const cases = {
   },
   'XIRR rejects a fabricated solver root and exposes a cash mismatch': () => {
     const sample = { asOf: today, holdings: [{ ...holding, current_price: 11 }], cash: 0,
+      opening: { date: '2025-12-11', cash: 0, investments: 0 },
       cashflows: [{ date: '2025-12-11', type: 'deposit', amount: 1000 }] };
     assert.equal(E.portfolioXirr({ ...sample, solve: () => 0 }).value, null);
     const r = E.portfolioXirr({ ...sample, solve: () => 10, accounting: { cash: { difference: 100 } } });

@@ -44,7 +44,7 @@ const FinancialEngine = (() => {
     return { value, status: status(value), subtotal, coverage, source, from, through };
   };
   const verified = (r, asOf) => r.verification === 'verified' && r.source_url &&
-    date(r.observed_on) && r.observed_on <= asOf && !!r.source_updated_at;
+    date(r.observed_on) && r.observed_on <= asOf;
   function evidence(rows, ticker, asOf) {
     return (rows || []).filter(r => r.ticker === ticker && verified(r, asOf));
   }
@@ -218,18 +218,25 @@ const FinancialEngine = (() => {
         assumedZeroOpening: number(openingCash) === null },
     };
   }
-  function portfolioXirr({ holdings, cash, cashflows, asOf, solve, accounting, brokerVerified = false }) {
+  function portfolioXirr({ holdings, cash, cashflows, opening, asOf, solve, accounting, brokerVerified = false }) {
     const flows = externalRows(cashflows, asOf);
     const usable = holdings?.filter(h => number(h.shares) > 0 && quote(h, asOf).value !== null);
     const coverage = holdings?.length ? usable.length / holdings.length : (holdings ? 1 : 0);
     const terminal = coverage === 1 && number(cash) !== null ?
       sum(usable, h => Number(h.shares) * Number(h.current_price)) + Number(cash) : null;
-    const result = { value: null, status: 'incomplete', coverage: 0, terminal,
-      priceCoverage: coverage, source: 'cashflow_entries, holdings, portfolio_cash', through: asOf };
-    if (!flows?.length || terminal === null || typeof solve !== 'function') return result;
+    const openingCash = number(opening?.cash);
+    const openingInvestments = number(opening?.investments);
+    const from = date(opening?.date) && opening.date < asOf ? opening.date : null;
+    const beginning = from && openingCash !== null && openingInvestments !== null && openingInvestments >= 0
+      ? openingCash + openingInvestments : null;
+    const result = { value: null, status: 'incomplete', coverage: 0, terminal, beginning, from,
+      priceCoverage: coverage, source: 'portfolio_audit_evidence, cashflow_entries, holdings, portfolio_cash', through: asOf };
+    if (!flows || beginning === null || terminal === null || typeof solve !== 'function') return result;
     const dated = new Map();
     const add = (day, amount) => dated.set(day, (dated.get(day) || 0) + amount);
-    flows.forEach(r => add(r.date, Number(r.amount) * (r.type === 'deposit' ? -1 : 1)));
+    // The opening snapshot is the balance before any movements on its date.
+    if (beginning !== 0) add(from, -beginning);
+    flows.filter(r => r.date >= from).forEach(r => add(r.date, Number(r.amount) * (r.type === 'deposit' ? -1 : 1)));
     add(asOf, terminal);
     const points = [...dated].sort(([a], [b]) => a.localeCompare(b))
       .filter(([, amount]) => amount !== 0).map(([day, amount]) => ({ date: new Date(day), amount }));
@@ -267,6 +274,7 @@ const FinancialEngine = (() => {
     result.status = status(rate, { disputed: accounting?.cash?.status === 'unreconciled' ||
       !!accounting?.oversells?.length || (difference !== null && Math.abs(difference) > 0.01),
       reconciled: brokerVerified && difference !== null && !accounting.cash.assumedZeroOpening &&
+        number(accounting.cash.opening) === openingCash && Math.abs(difference) <= 0.01 &&
         accounting?.holdingDiffs?.length === 0 && accounting?.transactionMismatches?.length === 0 &&
         accounting?.oversells?.length === 0 && accounting?.orderAmbiguities?.length === 0 &&
         changes === 1,
@@ -367,6 +375,9 @@ const FinancialEngine = (() => {
         return amounts.includes(null) ? null : sum(amounts, Number);
       };
       const ttmDps = annual(ttmFrom, asOf, false);
+      const observedPayments = divs.filter(d => d.kind === 'payment' && d.status === 'paid' &&
+        d.paid_on > ttmFrom && d.paid_on <= asOf && number(d.dps) !== null);
+      const normalizedObserved = observedPayments.map(adjust).filter(v => v !== null);
       // A reviewed annual run-rate is valid only inside its policy validity interval.
       const applicable = d => d.kind === 'forward' && d.period_from <= asOf && d.period_through >= asOf;
       const plans = divs.filter(applicable);
@@ -384,10 +395,16 @@ const FinancialEngine = (() => {
       const price = quote(h, asOf);
       const costCheck = holdingCost(h, book);
       return { ticker: tk, name: h.name || tk, shares, forwardDps, ttmDps, growth, currentRegular, byYear,
-        changedOn, price,
+        changedOn, price, observedTtm: observedPayments.length ? {
+          count: observedPayments.length, rawDps: sum(observedPayments, d => Number(d.dps)),
+          comparableCount: normalizedObserved.length,
+          comparableIncome: usable && normalizedObserved.length ? sum(normalizedObserved, Number) * shares : null,
+          lastObservedOn: observedPayments.map(d => d.observed_on).sort().at(-1),
+        } : null,
         evidence: {
           payments: divs.filter(d => d.kind === 'payment').map(d => ({
-            id: d.event_key, url: d.source_url, updated: d.source_updated_at, from: d.period_from,
+            id: d.event_key, url: d.source_url, updated: d.source_updated_at, publishedOn: d.source_published_on,
+            observedOn: d.observed_on, from: d.period_from,
             through: d.period_through, status: d.verification, paymentDate: d.paid_on,
           })),
           forward: plans.map(d => ({ id: d.event_key, url: d.source_url, updated: d.source_updated_at,

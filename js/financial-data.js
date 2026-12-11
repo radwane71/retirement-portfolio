@@ -76,14 +76,19 @@ const FinancialData = (() => {
   }
   function returnMetric(input, proof) {
     const asOf = input.asOf || day();
-    const verified = proof?.verified === true && proof.source_url && proof.through >= asOf &&
+    const openingVerified = proof?.verified === true && proof.source_url && proof.through >= asOf;
+    const opening = openingVerified && {
+      date: proof.from, cash: proof.opening_cash,
+      investments: proof.opening_positions_zero === true ? 0 : proof.opening_investment_value,
+    };
+    const verified = openingVerified &&
       proof.opening_positions_zero === true && (input.transactions || []).every(t => t.is_archived || t.date >= proof.from) &&
       (input.cashflows || []).every(t => t.is_archived || t.date >= proof.from);
     const accounting = FinancialEngine.reconcile({ ...input, asOf, openingCash: verified ? proof.opening_cash : null });
-    const result = FinancialEngine.portfolioXirr({ ...input, asOf, accounting, brokerVerified: !!verified });
-    const alternative = accounting.cash.implied != null && accounting.cash.difference != null &&
+    const result = FinancialEngine.portfolioXirr({ ...input, asOf, opening, accounting, brokerVerified: !!verified });
+    const alternative = verified && accounting.cash.implied != null && accounting.cash.difference != null &&
       Math.abs(accounting.cash.difference) > 0.01
-      ? FinancialEngine.portfolioXirr({ ...input, asOf, cash: accounting.cash.implied }) : null;
+      ? FinancialEngine.portfolioXirr({ ...input, asOf, opening, cash: accounting.cash.implied }) : null;
     return { ...result, accounting, cashSensitivity: alternative ? { impliedCash: accounting.cash.implied,
       alternativeXirr: alternative.value, effect: result.value == null || alternative.value == null
         ? null : alternative.value - result.value } : null };

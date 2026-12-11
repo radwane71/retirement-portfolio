@@ -65,6 +65,7 @@ assert.deepEqual(partial, { shares: 140, cost: 700, realized: 60 });
 assert.deepEqual(engine.ledger([tx('buy','2025-12-11',100,1010,10), tx('sell','2026-12-10',100,1190,12)], asOf)
   .positions['1010'], { shares: 0, cost: 0, realized: 180 });
 const example = { asOf, solve: solver, holdings: [holding], cash: 100,
+  opening: { date: '2025-12-11', cash: 0, investments: 0 },
   cashflows: [{ type: 'deposit', date: '2025-12-11', amount: 1000 }], transactions, dividends };
 approx(engine.portfolioXirr(example).value, 30); // 365 days, (1200 + 100) / 1000 − 1
 assert.equal(engine.portfolioXirr({ ...example, cash: null }).value, null);
