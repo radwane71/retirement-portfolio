@@ -115,6 +115,23 @@ const FinancialData = (() => {
       }]));
     } catch (_) { return {}; }
   }
+  async function marketPriceHistory(client, transactions, legacy) {
+    const start = new Map();
+    for (const trade of transactions || []) {
+      if (!trade.is_archived && trade.ticker && trade.date &&
+          (!start.has(trade.ticker) || trade.date < start.get(trade.ticker))) start.set(trade.ticker, trade.date);
+    }
+    if (!start.size) return legacy;
+    try {
+      const response = await client.rpc('market_raw_history', { p_tickers: [...start.keys()],
+        p_from: [...start.values()].sort()[0] });
+      const daily = response.data;
+      if (response.error || !daily || ![...start].every(([t, from]) =>
+        daily[t]?.basis === 'as_traded' && daily[t].p.length >= 2 && daily[t].p[0][0] <= from &&
+        (!legacy?.bySymbol?.[t]?.last || daily[t].last >= legacy.bySymbol[t].last))) return legacy;
+      return { bySymbol: daily, basis: 'as_traded' };
+    } catch (_) { return legacy; }
+  }
   return { day, names, statusLabel, read, issuer, portfolioTable, portfolioEvidence, fromSources, view,
-    forwardView, decisionInputs, returnMetric, plannedQuotes };
+    forwardView, decisionInputs, returnMetric, plannedQuotes, marketPriceHistory };
 })();

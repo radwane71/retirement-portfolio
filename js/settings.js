@@ -1675,7 +1675,8 @@ async function exportMonthlyReviewMD() {
     const benchmark  = await syncedGet('tharwa-benchmark_v1', []);
     // الحساب يستخدم نفس الدوال التي تستخدمها صفحة الأداء.
     const valuations = await syncedGet('valuation_history_v1', []);
-    const priceHistory = await syncedGet('price_history_v1', null);
+    const priceHistory = await FinancialData.marketPriceHistory(supabaseClient, transactions,
+      await syncedGet('price_history_v1', null));
     const forecastPlans = await syncedGet('forecast_plans_v1', []);
     const reviewData = {
       plannedQuotes: await FinancialData.plannedQuotes(supabaseClient, holdings, userStocks),

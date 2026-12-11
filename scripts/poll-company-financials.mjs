@@ -69,6 +69,10 @@ async function main() {
   if (!output) throw Error('Usage: node scripts/poll-company-financials.mjs audit.json [--aramco-file file]');
   const imported = args[0] === '--aramco-file' ? args[1] : null;
   const apiKey = process.env.Q4_API_KEY;
+  const kinds = process.env.COMPANY_FEED_KIND?.split(',') || ['dividends','corporate-actions','announcements'];
+  const wanted = process.env.COMPANY_FEED_SYMBOLS?.split(',') || codes;
+  if (kinds.some(t => !['dividends','corporate-actions','announcements','financials'].includes(t)) ||
+      wanted.some(t => !/^\d{4}$/.test(t))) throw Error('Invalid issuer poll configuration');
   const devUrl = process.env.COMPANY_FEED_DEV_URL;
   const devKey = process.env.COMPANY_FEED_DEV_KEY;
   if (Boolean(devUrl) !== Boolean(devKey)) throw Error('Incomplete development database configuration');
@@ -103,12 +107,13 @@ async function main() {
     return aramcoRows(await reply.text());
   });
   if (apiKey) {
-    for (const code of codes) {
-      for (const type of ['dividends', 'corporate-actions']) {
-        await collect(`q4:${code}:${type}`, () => q4Pages(`companies/${code}/${type}`, {}, apiKey));
+    for (const code of wanted) {
+      for (const type of kinds) {
+        const announcement = type === 'announcements';
+        const path = announcement ? 'announcements' : `companies/${code}/${type}`;
+        const params = announcement ? { symbols: code, from: '2025-12-11', limit: '500' } : {};
+        await collect(`q4:${code}:${type}`, () => q4Pages(path, params, apiKey, announcement));
       }
-      await collect(`q4:${code}:announcements`, () =>
-        q4Pages('announcements', { symbols: code, from: '2025-12-11', limit: '500' }, apiKey, true));
     }
   }
   await writeFile(output, JSON.stringify({

@@ -27,6 +27,16 @@
     </section>
     <section><h2>المصادر وآخر تحديث</h2><div class="integrity-table" id="integrity-sources"></div></section>
     <section><h2>اتصال تغذية الشركات</h2><div class="integrity-table" id="integrity-feed-health"></div></section>
+    <section><h2>تحديث بيانات السوق</h2>
+      <button type="button" class="btn btn-secondary" id="integrity-refresh-market">طلب تحديث شامل</button>
+      <p id="integrity-market-message" role="status"></p>
+      <div class="integrity-table" id="integrity-market-status"></div>
+      <div class="integrity-table" id="integrity-market-conflicts"></div>
+      <div class="integrity-table" id="integrity-market-dividend-conflicts"></div>
+      <form id="integrity-market-intervals" hidden><h3>فترات تحديث السوق بالدقائق</h3>
+        <div id="integrity-market-fields"></div><button class="btn btn-secondary">حفظ الفترات</button>
+      </form>
+    </section>
     <section><h2>التعارضات بين الصفحات</h2><p id="integrity-conflicts"></p></section>
     <section><h2>نتائج الاختبارات البرمجية</h2><p id="integrity-tests"></p></section>
   </main>

@@ -2079,7 +2079,7 @@ let _priceHist = null;          // { fetchedAt, bySymbol: { TK: { p:[[date,close
 async function _loadPriceHistory() {
   try {
     const raw = await loadUserSetting(PRICE_HIST_KEY);
-    _priceHist = (raw && raw.bySymbol) ? raw : null;
+    _priceHist = await FinancialData.marketPriceHistory(supabaseClient, _tx, (raw && raw.bySymbol) ? raw : null);
   } catch (_) { _priceHist = null; }
   return _priceHist;
 }

@@ -1,0 +1,25 @@
+name: Market refresh development
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/5 * * * *'
+permissions:
+  contents: read
+concurrency: market-refresh-development
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    environment: financial-development
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Collect due market data
+        env:
+          COMPANY_FEED_DEV_URL: ${{ vars.COMPANY_FEED_DEV_URL }}
+          COMPANY_FEED_DEV_KEY: ${{ secrets.COMPANY_FEED_DEV_KEY }}
+          Q4_API_KEY: ${{ secrets.Q4_API_KEY }}
+          SAHMK_API_KEY: ${{ secrets.SAHMK_API_KEY }}
+        run: node scripts/refresh-market.mjs

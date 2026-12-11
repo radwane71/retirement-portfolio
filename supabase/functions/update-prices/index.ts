@@ -301,17 +301,13 @@ Deno.serve(async (req) => {
               const t0 = ts[i], c = cl[i]
               if (typeof t0 !== 'number' || !Number.isFinite(t0)) continue
               if (typeof c !== 'number' || !Number.isFinite(c) || c <= 0) continue
-              const d = new Date(t0 * 1000).toISOString().slice(0, 10)
+              const d = new Date(t0 * 1000 + 3 * 3600000).toISOString().slice(0, 10)
+              const localNow = new Date(Date.now() + 3 * 3600000).toISOString()
+              if (d > localNow.slice(0, 10) || (d === localNow.slice(0, 10) && localNow.slice(11, 16) < '15:20')) continue
               if (seen.has(d)) continue
               seen.add(d)
               out.push([d, Math.round(c * 100) / 100])
             }
-          }
-          // آخر سعر من meta إن كان أحدث (نفس علّة تاسي: السلسلة قد تتجمّد)
-          const m = r?.meta
-          if (typeof m?.regularMarketPrice === 'number' && typeof m?.regularMarketTime === 'number') {
-            const d = new Date(m.regularMarketTime * 1000).toISOString().slice(0, 10)
-            if (!seen.has(d)) out.push([d, Math.round(m.regularMarketPrice * 100) / 100])
           }
           out.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
           return [t, out.length ? { p: out, last: out[out.length - 1][0] } : { error: 'لا سلسلة' }] as const
@@ -420,18 +416,22 @@ Deno.serve(async (req) => {
 
     // ── تحديث الأسعار — parallel PATCHes instead of sequential ──
     const prices: Record<string, number> = {}
-    const marketDates: Record<string, string | null> = {}
+    const marketDates: Record<string, string> = {}
+    const marketTimes: Record<string, string> = {}
     const nowISO = new Date().toISOString()
 
     for (const q of quotes) {
       const ticker = q.symbol?.replace('.SR', '')
       const price  = q.regularMarketPrice
       // M-11: reject missing, zero, negative, or implausibly large prices (data errors / pending splits)
-      if (!ticker || price == null || price <= 0 || price > 1_000_000) continue
-      prices[ticker] = price
+      if (!allTickerSet.has(ticker) || typeof price !== 'number' || !Number.isFinite(price) || price <= 0 ||
+          price > 1_000_000 || (q.currency && q.currency !== 'SAR')) continue
       const marketTime = typeof q.regularMarketTime === 'number' ? q.regularMarketTime * 1000 : NaN
-      marketDates[ticker] = Number.isFinite(marketTime) && marketTime > 0 && marketTime <= Date.now()
-        ? new Date(marketTime + 3 * 3600000).toISOString().slice(0, 10) : null
+      if (!Number.isFinite(marketTime) || marketTime <= 0 || marketTime > Date.now() ||
+          (marketTimes[ticker] && marketTime <= Date.parse(marketTimes[ticker]))) continue
+      prices[ticker] = price
+      marketTimes[ticker] = new Date(marketTime).toISOString()
+      marketDates[ticker] = new Date(marketTime + 3 * 3600000).toISOString().slice(0, 10)
     }
 
     // Fire all PATCHes in parallel — reduces latency from O(N×RTT) to O(1×RTT)
@@ -440,28 +440,38 @@ Deno.serve(async (req) => {
     const patchResults = await Promise.all(
       Object.entries(prices)
         .filter(([ticker]) => heldSet.has(ticker) && !manualTickers.has(ticker))
-        .map(([ticker, price]) =>
-        fetch(
-          `${SUPABASE_URL}/rest/v1/holdings?user_id=eq.${userId}&ticker=eq.${ticker}`,
+        .map(async ([ticker, price]) => {
+        const filters = new URLSearchParams({
+          user_id: `eq.${userId}`, ticker: `eq.${ticker}`, price_manual: 'not.is.true',
+          and: `(or(price_as_of.is.null,price_as_of.lt.${marketDates[ticker]},and(price_as_of.eq.${marketDates[ticker]},or(price_kind.is.null,price_kind.neq.close),or(price_market_at.is.null,price_market_at.lt.${marketTimes[ticker]}))))`,
+          select: 'ticker',
+        })
+        const response = await fetch(
+          `${SUPABASE_URL}/rest/v1/holdings?${filters}`,
           {
             method: 'PATCH',
             headers: {
               Authorization: `Bearer ${SERVICE_KEY}`, apikey: SERVICE_KEY,
-              'Content-Type': 'application/json', Prefer: 'return=minimal'
+              'Content-Type': 'application/json', Prefer: 'return=representation'
             },
-            body: JSON.stringify({ current_price: price, price_updated_at: nowISO, price_as_of: marketDates[ticker] })
+            body: JSON.stringify({ current_price: price, price_updated_at: nowISO, price_as_of: marketDates[ticker],
+              price_market_at: marketTimes[ticker], price_source: 'yahoo', price_kind: 'trade' })
           }
-        )
-      )
+        ).catch(() => null)
+        return { ticker, failed: !response?.ok, applied: response?.ok && (await response.json()).length > 0 }
+      })
     )
-    const updated = patchResults.filter(r => r.ok).length
+    const appliedTickers = patchResults.filter(r => r.applied).map(r => r.ticker)
+    const updated = appliedTickers.length
 
     // H-6: report which tickers were not returned by Yahoo so the client can show stale warnings
-    const failedTickers = [...allTickerSet].filter((t) => !(t in prices))
+    const failedTickers = [...new Set([...allTickerSet].filter((t) => !(t in prices))
+      .concat(patchResults.filter(r => r.failed).map(r => r.ticker)))]
 
     console.log('updated:', updated, 'failed:', failedTickers.length)
     return new Response(JSON.stringify({
-      updated, total: quotes.length, prices, marketDates, failed: failedTickers,
+      updated, total: quotes.length, prices, marketDates, marketTimes, appliedTickers,
+      fetchedAt: nowISO, failed: failedTickers,
       // إضافات اختيارية: المفتاح لا يظهر إطلاقاً ما لم يُطلب صراحةً
       ...(tasiPromise ? { tasi: await tasiPromise } : {}),
       ...(fundPromise ? { fundamentals: await fundPromise } : {}),

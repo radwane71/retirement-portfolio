@@ -308,10 +308,12 @@ async function refreshPrices(silent = false) {
       if (json.prices) {
         holdings.forEach(h => {
           // AUDIT-FIX (2026-07): لا تدُس السعر اليدوي (price_manual) بالتحديث التلقائي
-          if (json.prices[h.ticker] != null && !h.price_manual) {
+          if (json.prices[h.ticker] != null && !h.price_manual && json.appliedTickers?.includes(h.ticker)) {
             h.current_price = json.prices[h.ticker];
             h.price_as_of = json.marketDates?.[h.ticker] ?? null;
-            _priceTimestamps[h.ticker] = nowISO;   // ← سجّل وقت التحديث
+            h.price_market_at = json.marketTimes?.[h.ticker] ?? null;
+            h.price_updated_at = json.fetchedAt || nowISO;
+            _priceTimestamps[h.ticker] = h.price_updated_at;
           }
         });
         _savePriceTimestamps();
@@ -3180,12 +3182,15 @@ async function onHoldingSaved(id, field, val) {
     const nowISO = new Date().toISOString();
     h.price_updated_at = nowISO;
     h.price_as_of = null;
+    h.price_market_at = null;
+    h.price_source = h.price_kind = 'manual';
     _priceTimestamps[h.ticker] = nowISO;
     _savePriceTimestamps();
     // AUDIT-FIX 2026-08: فحص خطأ التحديث — فشله الصامت كان يترك السعر اليدوي
     // عرضة للدوس في refresh التالي دون علم المستخدم
     const { error } = await supabaseClient.from('holdings')
-      .update({ price_manual: true, price_updated_at: nowISO, price_as_of: null }).eq('id', id);
+      .update({ price_manual: true, price_updated_at: nowISO, price_as_of: null,
+        price_market_at: null, price_source: 'manual', price_kind: 'manual' }).eq('id', id);
     if (error) {
       console.warn('price_manual update failed:', error);
       showToast('⚠️ تعذّر حفظ علامة السعر اليدوي — قد يُستبدل بالتحديث التلقائي', 'warning');
@@ -3198,10 +3203,10 @@ async function onHoldingSaved(id, field, val) {
 async function unmarkManualPrice(id) {
   const h = holdings.find(x => x.id === id);
   if (!h) return;
-  h.price_manual = false;
   const { error } = await supabaseClient.from('holdings')
-    .update({ price_manual: false }).eq('id', id);
+    .update({ price_manual: false, price_as_of: null, price_market_at: null, price_kind: null, price_source: null }).eq('id', id);
   if (error) { showToast('تعذّر الإرجاع للتلقائي: ' + error.message, 'error'); return; }
+  Object.assign(h, { price_manual: false, price_as_of: null, price_market_at: null, price_kind: null, price_source: null });
   showToast(`↩️ ${h.ticker} رجع للتحديث التلقائي — جارٍ جلب السعر…`, 'success');
   renderTable();
   await refreshPrices(true);   // اجلب السعر التلقائي فوراً ليُختم بوقت جديد
@@ -3990,6 +3995,9 @@ async function saveHolding(e) {
     stampISO = new Date().toISOString();
     payload.price_updated_at = stampISO;
     payload.price_manual     = true;
+    payload.price_market_at  = null;
+    payload.price_source     = 'manual';
+    payload.price_kind       = 'manual';
   }
 
   let error;

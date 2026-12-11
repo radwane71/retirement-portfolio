@@ -77,11 +77,71 @@
       .map(([key, r]) => [key, r.rows?.length, r.rows?.map(x => x.source_updated_at || x.updated_at ||
         x.created_at || x.date).filter(Boolean).sort().at(-1),
         r.rows?.map(x => x.observed_on).filter(Boolean).sort().at(-1), r.error || 'مقروء']));
-    const feed = await supabaseClient.rpc?.('company_feed_health').catch(() => null);
+    const feed = await Promise.resolve(supabaseClient.rpc?.('company_feed_health')).catch(() => null);
     if (feed?.data?.length) table('feed-health', ['المصدر', 'آخر محاولة', 'آخر نجاح', 'آخر تغيير', 'الحالة'],
       feed.data.map(r => [r.feed, r.last_checked_at, r.last_success_at, r.last_change_at,
         r.failed ? 'فشل آخر اتصال · آخر بيانات محفوظة' : 'تم الاتصال']));
     else get('feed-health').textContent = 'لا توجد نتائج اتصال متاحة لهذه البيئة';
+    const refresh = get('refresh-market');
+    refresh.addEventListener('click', async () => {
+      refresh.disabled = true;
+      try {
+        const response = await supabaseClient.rpc('request_market_refresh');
+        if (response.error) throw response.error;
+        get('market-message').textContent = response.data
+          ? 'أُضيف الطلب إلى قائمة التحديث على الخادم.'
+          : 'هناك طلب جارٍ أو أُرسل طلب خلال آخر 15 دقيقة.';
+      } catch (_) {
+        get('market-message').textContent = 'تعذّر إرسال الطلب في هذه البيئة.';
+      } finally { refresh.disabled = false; }
+    });
+    try {
+      const [runs, conflicts, dividendConflicts] = await Promise.all([
+        supabaseClient.rpc('market_refresh_health'), supabaseClient.rpc('market_price_conflicts'),
+        supabaseClient.rpc('market_dividend_conflicts'),
+      ]);
+      if (runs.error) throw runs.error;
+      const fields = { ok:'نجاح', partial:'جزئي', failed:'فشل' };
+      table('market-status', ['المهمة', 'المصدر', 'الحالة', 'آخر نجاح', 'آخر فشل', 'سجلات أضيفت أو حُدثت',
+        'التغطية', 'أحدث جلسة في آخر جلب ناجح', 'عمر آخر جلسة بالأيام'],
+      (runs.data || []).map(r => [r.task, r.source, fields[r.state], r.last_success, r.last_failure, r.changed,
+        (100 * r.covered / r.expected).toFixed(1) + '%', r.latest_session,
+        r.latest_session ? (Date.parse(input.asOf) - Date.parse(r.latest_session)) / 86400000 : null]));
+      if (conflicts.data?.length) table('market-conflicts', ['الرمز', 'الجلسة', 'إغلاق Q4', 'إغلاق SAHMK'],
+        conflicts.data.map(r => [r.ticker, r.session_date, amount(r.q4_close), amount(r.sahmk_close)]));
+      if (dividendConflicts.data?.length) table('market-dividend-conflicts',
+        ['الرمز', 'تاريخ الدفع', 'توزيع السهم المراجع', 'توزيع السهم الوارد من Q4'],
+        dividendConflicts.data.map(r => [r.ticker, r.paid_on, Number(r.reviewed_dps).toFixed(4), Number(r.vendor_dps).toFixed(4)]));
+    } catch (_) {
+      get('market-status').textContent = 'سجل جلب الأسعار غير متاح في هذه البيئة.';
+    }
+    if (user.app_metadata?.is_admin === true) {
+      const settings = await supabaseClient.from('market_refresh_settings').select('task,interval_minutes');
+      if (!settings.error && settings.data?.length) {
+        const form = get('market-intervals');
+        const taskLabels = { quotes:'الأسعار', closes:'الإغلاقات', announcements:'التوزيعات والإعلانات',
+          actions:'إجراءات رأس المال', fundamentals:'الأساسيات', reconcile:'المقارنة' };
+        for (const row of settings.data) {
+          const label = document.createElement('label');
+          label.textContent = taskLabels[row.task] || row.task;
+          const input = document.createElement('input');
+          Object.assign(input, { type:'number', name:row.task, min:'5', max:'525600', required:true,
+            value: String(row.interval_minutes) });
+          label.append(input);
+          get('market-fields').append(label);
+        }
+        form.hidden = false;
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          try {
+            const response = await supabaseClient.rpc('set_market_refresh_intervals',
+              { p_intervals:Object.fromEntries(new FormData(form)) });
+            if (response.error) throw response.error;
+            get('market-message').textContent = 'حُفظت فترات التحديث.';
+          } catch (_) { get('market-message').textContent = 'تعذّر حفظ الفترات.'; }
+        });
+      }
+    }
     get('conflicts').textContent = 'خط الأساس 11 ديسمبر 2026 · التصدير 10,878.01 واللوحة 10,689.07. ' +
       'الرياض 153.04 والإنماء 35.90 ريال. جدوى ريت 4342 ظهر في نطاق سعر التجميع مع تقييم سابق يشير إلى ضعف التغطية. ' +
       'هذه نتائج المقارنة المحفوظة لخط الأساس. مصدر الحساب مشترك في هذا الإصدار.';
