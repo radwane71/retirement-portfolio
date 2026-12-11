@@ -14,11 +14,34 @@ const FinancialEngine = (() => {
   };
   const sum = (rows, project) => rows.map(project).reduce((total, value) => total + value, 0);
   const active = rows => rows?.filter(r => !r.is_archived);
+  function status(value, { reconciled = false, disputed = false, provisional = false } = {}) {
+    if (value == null) return 'incomplete';
+    if (disputed) return 'unreconciled';
+    if (reconciled) return 'approved';
+    return provisional ? 'provisional' : 'calculated';
+  }
+  function quote(holding, asOf) {
+    const marketDay = holding?.price_as_of;
+    const value = number(holding?.current_price);
+    if (!(value > 0) || !date(marketDay) || !date(asOf)) return { value: null, reason: 'undated' };
+    const age = (Date.parse(asOf) - Date.parse(marketDay)) / DAY;
+    if (age < 0 || age > 7) return { value: null, reason: age < 0 ? 'future' : 'stale', marketDay };
+    if (holding.currency && holding.currency !== 'SAR') return { value: null, reason: 'currency', marketDay };
+    return { value, marketDay, fetchedAt: holding.price_updated_at ?? null, reason: null };
+  }
+  function marketWeights(holdings, asOf) {
+    const priced = (holdings || []).map(h => ({ ...h, shares: number(h.shares), price: quote(h, asOf).value }));
+    if (!Array.isArray(holdings) || priced.some(h => !(h.shares > 0) || h.price == null)) return null;
+    const total = sum(priced, h => h.shares * h.price);
+    if (!(total > 0)) return null;
+    return { total, byTicker: Object.fromEntries(priced.map(h => [h.ticker, h.shares * h.price / total * 100])) };
+  }
   const metric = (values, source, from, through) => {
     const known = values.filter(v => number(v) !== null);
     const coverage = values.length ? known.length / values.length : 0;
     const subtotal = known.length ? sum(known, Number) : null;
-    return { value: coverage === 1 ? subtotal : null, subtotal, coverage, source, from, through };
+    const value = coverage === 1 ? subtotal : null;
+    return { value, status: status(value), subtotal, coverage, source, from, through };
   };
   const verified = (r, asOf) => r.verification === 'verified' && r.source_url &&
     date(r.observed_on) && r.observed_on <= asOf && !!r.source_updated_at;
@@ -44,20 +67,24 @@ const FinancialEngine = (() => {
     const valid = rows.every(t => date(t.date) && t.ticker && ['buy', 'sell', 'grant'].includes(t.type) &&
       number(t.shares) > 0 && number(t.total) !== null && number(t.total) >= 0);
     if (!valid) return null;
-    const ordered = rows.filter(t => t.date <= asOf).sort((a, b) =>
-      a.date.localeCompare(b.date) || ({ buy: 0, grant: 1, sell: 2 }[a.type] - { buy: 0, grant: 1, sell: 2 }[b.type]) ||
-      String(a.created_at || '').localeCompare(String(b.created_at || '')) ||
-      String(a.id || '').localeCompare(String(b.id || '')));
+    const batches = new Map();
+    for (const trade of rows.filter(t => t.date <= asOf)) {
+      const key = trade.date + ':' + trade.ticker;
+      if (!batches.has(key)) batches.set(key, []);
+      batches.get(key).push(trade);
+    }
+    const orderAmbiguities = [];
+    const unknownCost = new Set();
+    const ordered = [];
     const positions = {};
     const oversells = [];
     const mismatches = [];
-    for (const t of ordered) {
-      const p = positions[t.ticker] ||= { shares: 0, cost: 0, realized: 0 };
+    function processTrade(t, p) {
       const shares = Number(t.shares), total = Number(t.total);
       if (t.type === 'grant') {
         p.shares += shares;
         if (total !== 0) mismatches.push({ ...t, expected: 0, difference: total });
-        continue;
+        return;
       }
       const parts = [t.price, t.commission, t.vat].map(number);
       const expected = parts.includes(null) ? null : shares * parts[0] +
@@ -76,7 +103,52 @@ const FinancialEngine = (() => {
         p.shares -= sold;
       }
     }
-    return { positions, ordered, oversells, mismatches };
+    const timestamp = t => {
+      if (!t.execution_order_source || !/(?:Z|[+-]\d\d:\d\d)$/.test(t.executed_at || '')) return null;
+      const ms = Date.parse(t.executed_at);
+      return Number.isFinite(ms) && new Date(ms + 3 * 3600000).toISOString().slice(0, 10) === t.date ? ms : null;
+    };
+    const sequence = t => t.execution_order_source && Number.isSafeInteger(number(t.broker_sequence))
+      ? number(t.broker_sequence) : null;
+    const orderKey = (batch, readKey) => {
+      const keys = batch.map(readKey);
+      return keys.includes(null) || new Set(keys).size !== batch.length ? null : readKey;
+    };
+    for (const [, batch] of [...batches].sort(([a], [b]) => a.localeCompare(b))) {
+      const { ticker, date: tradeDate } = batch[0];
+      const p = positions[ticker] ||= { shares: 0, cost: 0, realized: 0 };
+      const openingShares = p.shares;
+      const sold = sum(batch.filter(t => t.type === 'sell'), t => Number(t.shares));
+      const acquired = sum(batch.filter(t => t.type !== 'sell'), t => Number(t.shares));
+      const mixed = sold > 0 && acquired > 0;
+      const allOneSource = !!batch[0].execution_order_source &&
+        batch.every(t => t.execution_order_source === batch[0].execution_order_source);
+      const byTime = mixed ? orderKey(batch, timestamp) : null;
+      const bySequence = mixed && allOneSource ? orderKey(batch, sequence) : null;
+      const disputed = byTime && bySequence &&
+        batch.some((a, i) => batch.slice(i + 1).some(b =>
+          Math.sign(byTime(a) - byTime(b)) !== Math.sign(bySequence(a) - bySequence(b))));
+      const by = disputed ? null : byTime || bySequence;
+      const trades = by ? [...batch].sort((a, b) => by(a) - by(b)) : batch;
+      ordered.push(...trades);
+      if (mixed && !by) {
+        orderAmbiguities.push({ ticker, date: tradeDate, sharesCertain: openingShares != null && sold <= openingShares });
+        unknownCost.add(ticker);
+      }
+      if (!unknownCost.has(ticker)) trades.forEach(t => processTrade(t, p));
+      else {
+        // Preserve the arithmetic share balance only when every ordering could settle.
+        p.shares = openingShares === null || (mixed && !by && sold > openingShares) ||
+          (sold > openingShares && acquired === 0) ? null : openingShares + acquired - sold;
+        if (p.shares != null && p.shares < 0) p.shares = null;
+        p.cost = p.realized = null;
+        for (const t of batch) {
+          const scratch = { shares: Number(t.shares), cost: 0, realized: 0 };
+          processTrade(t, scratch); // Fee checks are independent of chronology.
+        }
+      }
+    }
+    return { positions, ordered, oversells, mismatches, orderAmbiguities };
   }
   function externalRows(cashflows, asOf) {
     const flows = active(cashflows);
@@ -99,15 +171,17 @@ const FinancialEngine = (() => {
         const h = byTicker.get(ticker), p = book.positions[ticker] || { shares: 0, cost: 0 };
         const shares = h ? number(h.shares) : 0;
         const avg = h ? number(h.avg_price) : 0;
-        return { ticker, shares: shares == null ? null : shares - p.shares,
-          cost: shares == null || avg == null ? null : shares * avg - p.cost };
+        return { ticker, shares: shares == null || p.shares == null ? null : shares - p.shares,
+          cost: shares == null || avg == null || p.cost == null ? null : shares * avg - p.cost };
       }).filter(r => r.shares == null || r.cost == null || Math.abs(r.shares) > 1e-6 || Math.abs(r.cost) > 0.01);
     const net = !book || !flows || !actual ? null :
       sum(flows, r => Number(r.amount) * (r.type === 'deposit' ? 1 : -1)) +
       sum(book.ordered, r => r.type === 'grant' ? 0 : Number(r.total) * (r.type === 'buy' ? -1 : 1)) +
       sum(actual.filter(r => r.date <= asOf), r => Number(r.amount));
     return {
-      holdingDiffs, bookCost: book ? sum(Object.values(book.positions), p => p.cost) : null,
+      holdingDiffs, bookCost: book && Object.values(book.positions).every(p => p.cost !== null)
+        ? sum(Object.values(book.positions), p => p.cost) : null,
+      orderAmbiguities: book?.orderAmbiguities ?? null,
       transactionMismatches: book?.mismatches ?? null, oversells: book?.oversells ?? null,
       cash: { recorded: number(cash), opening: number(openingCash), net,
         implied: net === null ? null : net + (number(openingCash) ?? 0),
@@ -115,16 +189,13 @@ const FinancialEngine = (() => {
         assumedZeroOpening: number(openingCash) === null },
     };
   }
-  function portfolioXirr({ holdings, cash, cashflows, asOf, solve, priceMaxAge = 7 }) {
+  function portfolioXirr({ holdings, cash, cashflows, asOf, solve, accounting, brokerVerified = false }) {
     const flows = externalRows(cashflows, asOf);
-    const usable = holdings?.filter(h => number(h.shares) > 0 && number(h.current_price) > 0 &&
-      (h.currency == null || h.currency === 'SAR') && (!Number.isFinite(priceMaxAge) ||
-        (h.price_updated_at && Date.parse(h.price_updated_at) >= Date.parse(asOf) - priceMaxAge * DAY &&
-          h.price_updated_at.slice(0, 10) <= asOf)));
+    const usable = holdings?.filter(h => number(h.shares) > 0 && quote(h, asOf).value !== null);
     const coverage = holdings?.length ? usable.length / holdings.length : (holdings ? 1 : 0);
     const terminal = coverage === 1 && number(cash) !== null ?
       sum(usable, h => Number(h.shares) * Number(h.current_price)) + Number(cash) : null;
-    const result = { value: null, coverage: 0, terminal,
+    const result = { value: null, status: 'incomplete', coverage: 0, terminal,
       priceCoverage: coverage, source: 'cashflow_entries, holdings, portfolio_cash', through: asOf };
     if (!flows?.length || terminal === null || typeof solve !== 'function') return result;
     const dated = new Map();
@@ -152,11 +223,73 @@ const FinancialEngine = (() => {
       if (crossings !== 1) return { ...result, rootStatus: 'ambiguous-or-unresolved' };
       result.rootStatus = 'one-crossing-in-tested-range';
     }
-    result.value = number(solve(points));
-    if (result.value !== null) result.coverage = 1;
+    const rate = number(solve(points));
+    if (rate === null || rate <= -100) return result;
+    const initial = points[0].date;
+    const residual = sum(points, p => p.amount / (1 + rate / 100) ** ((p.date - initial) / (365 * DAY)));
+    const tolerance = Math.max(0.01, sum(points, p => Math.abs(p.amount)) * 1e-10);
+    result.npvResidual = residual;
+    result.npvTolerance = tolerance;
+    if (!Number.isFinite(residual) || Math.abs(residual) > tolerance)
+      return { ...result, rootStatus: 'npv-residual' };
+    const difference = number(accounting?.cash?.difference);
+    result.value = rate;
+    result.coverage = 1;
+    result.status = status(rate, { disputed: difference !== null && Math.abs(difference) > 0.01,
+      reconciled: brokerVerified && difference !== null && !accounting.cash.assumedZeroOpening &&
+        accounting?.holdingDiffs?.length === 0 && accounting?.transactionMismatches?.length === 0 &&
+        accounting?.oversells?.length === 0 && accounting?.orderAmbiguities?.length === 0 &&
+        changes === 1,
+      provisional: true });
     return result;
   }
-  function calculate({ holdings, transactions, dividends, companyDividends, companyActions, coverage, asOf }) {
+  function distributionEntitlements({ holdings, transactions, companyDividends, companyActions, coverage, transactionCoverage, asOf }) {
+    const held = new Set((holdings || []).map(h => h.ticker));
+    for (const t of active(transactions) || []) held.add(t.ticker);
+    const marks = coverage || [];
+    const announcements = (companyDividends || []).filter(d => held.has(d.ticker) &&
+      verified(d, asOf) && d.kind === 'payment' && d.status === 'announced' && d.announced_on <= asOf);
+    const future = [], receivables = [], unresolved = [];
+    for (const item of announcements) {
+      const cutoff = date(item.eligible_on) ? item.eligible_on : date(item.ex_on)
+        ? new Date(Date.parse(item.ex_on) - DAY).toISOString().slice(0, 10) : null;
+      if (cutoff && cutoff > asOf) { future.push(item); continue; }
+      const proven = transactionCoverage?.verified === true && transactionCoverage?.opening_positions_zero === true &&
+        transactionCoverage?.source_url && date(transactionCoverage.from) && date(transactionCoverage.through) &&
+        cutoff && transactionCoverage.from <= cutoff && transactionCoverage.through >= cutoff &&
+        (transactions || []).every(t => t.is_archived || t.date >= transactionCoverage.from);
+      const badDates = !date(item.share_basis_on) || (date(item.ex_on) && item.ex_on <= cutoff);
+      const collisionDays = [cutoff, item.ex_on].filter(Boolean);
+      const actionsKnown = Array.isArray(companyActions) && cutoff &&
+        covers(evidence(marks, item.ticker, asOf).filter(r => r.kind === 'actions'), cutoff,
+          date(item.ex_on) && item.ex_on <= asOf ? item.ex_on : cutoff);
+      const collision = (companyActions || []).some(a => a.ticker === item.ticker &&
+        a.verification !== 'rejected' && (collisionDays.includes(a.effective_date) ||
+          (a.effective_date > item.share_basis_on && a.effective_date < cutoff))) ||
+        (transactions || []).some(t => t.ticker === item.ticker && !t.is_archived &&
+          t.type === 'grant' && collisionDays.includes(t.date));
+      const book = proven && !badDates && actionsKnown && !collision && item.share_basis_on <= cutoff
+        ? ledger(transactions.filter(t => t.ticker === item.ticker), cutoff) : null;
+      const shares = book && !book.oversells.length && !book.orderAmbiguities.some(a => !a.sharesCertain)
+        ? (book.positions[item.ticker] ? book.positions[item.ticker].shares : 0) : null;
+      const amount = shares !== null && number(item.dps) >= 0 && number(item.dps) !== null ? shares * Number(item.dps) : null;
+      if (amount === null) unresolved.push({ ...item, reason: collision ? 'capital-action-at-entitlement' : 'unverified-entitlement' });
+      else receivables.push({ ...item, shares, amount, entitlement_on: cutoff });
+    }
+    const universeKnown = Array.isArray(transactions) && transactionCoverage?.verified === true &&
+      transactionCoverage.opening_positions_zero === true && transactionCoverage.through >= asOf &&
+      date(transactionCoverage.from) && !!transactionCoverage.source_url &&
+      transactions.every(t => t.is_archived || (date(t.date) && t.date >= transactionCoverage.from));
+    const coveredTickers = [...held].filter(ticker => universeKnown && Array.isArray(companyDividends) &&
+      covers(evidence(marks, ticker, asOf).filter(r => r.kind === 'announcements'), asOf, asOf) &&
+      !companyDividends.some(r => r.ticker === ticker && r.kind === 'payment' && r.verification === 'pending' &&
+        (!r.announced_on || r.announced_on <= asOf)) && !unresolved.some(r => r.ticker === ticker));
+    const m = metric([...held].map(ticker => coveredTickers.includes(ticker)
+      ? sum(receivables.filter(r => r.ticker === ticker), r => r.amount) : null), 'company_dividends + transactions', asOf, asOf);
+    return { ...m, verifiedSubtotal: receivables.length ? sum(receivables, r => r.amount) : null,
+      receivables, future, unresolved };
+  }
+  function calculate({ holdings, transactions, dividends, companyDividends, companyActions, coverage, transactionCoverage, asOf }) {
     if (!date(asOf)) throw new TypeError('An ISO market date is required');
     const ttmFrom = shiftYear(asOf, -1);
     const futureEnd = shiftYear(asOf, 1);
@@ -164,6 +297,11 @@ const FinancialEngine = (() => {
     const yearFrom = asOf.slice(0, 4) + '-01-01';
     const lastYear = shiftYear(yearFrom, -1);
     const priorEnd = shiftYear(asOf, -1);
+    const book = ledger(transactions, asOf);
+    const costUnderReview = new Set([
+      ...(book?.orderAmbiguities || []).map(r => r.ticker),
+      ...(book?.oversells || []).map(r => r.ticker),
+    ]);
     const received = (from, through) => actual && sum(actual.filter(d => d.date >= from && d.date <= through), d => Number(d.amount));
     const yoy = (current, prior) => current == null || prior == null || prior <= 0 ? null : 100 * (current / prior - 1);
     const rows = (holdings || []).filter(h => number(h.shares) !== 0).map(h => {
@@ -194,20 +332,18 @@ const FinancialEngine = (() => {
       const plans = divs.filter(applicable);
       const forwardDps = plans.length === 1 && !allDivs.some(d => d.kind === 'forward' &&
         applicable(d)) ? adjust(plans[0]) : null;
-      const announced = divs.filter(d => d.kind === 'payment' && d.announced_on <= asOf &&
-        (!d.paid_on || d.paid_on > asOf) && d.status === 'announced');
-      const entitlement = announced.map(d => {
-        if (!date(d.ex_on) || d.ex_on > asOf || d.share_basis_on >= d.ex_on) return null;
-        const held = ledger(transactions, new Date(Date.parse(d.ex_on) - DAY).toISOString().slice(0, 10));
-        return held && !held.oversells.length ? Number(d.dps) * (held.positions[tk]?.shares ?? 0) : null;
-      });
       const currentRegular = annual(ttmFrom, asOf, true);
+      const byYear = {};
       const growth = Object.fromEntries([1, 3, 5, 10].map(years => {
         const old = annual(shiftYear(ttmFrom, -years), shiftYear(asOf, -years), true);
+        byYear[years] = old;
         return [years, old > 0 && currentRegular !== null ? ((currentRegular / old) ** (1 / years) - 1) * 100 : null];
       }));
-      return { ticker: tk, name: h.name || tk, shares, forwardDps, ttmDps, growth,
-        announcedEvents: announced,
+      const changedOn = divs.filter(d => d.kind === 'payment' || d.kind === 'forward')
+        .map(d => [d.announced_on, d.observed_on].filter(date).sort().at(-1)).filter(Boolean).sort().at(-1);
+      const price = quote(h, asOf);
+      return { ticker: tk, name: h.name || tk, shares, forwardDps, ttmDps, growth, currentRegular, byYear,
+        changedOn, price,
         evidence: {
           payments: divs.filter(d => d.kind === 'payment').map(d => ({
             id: d.event_key, url: d.source_url, updated: d.source_updated_at, from: d.period_from,
@@ -218,23 +354,25 @@ const FinancialEngine = (() => {
           actions: actions.map(a => ({ id: a.event_key, url: a.source_url, updated: a.source_updated_at,
             effective: a.effective_date, status: a.verification })),
         },
-        announced: usable && covered(asOf, asOf, 'announcements') && !entitlement.includes(null) ? sum(entitlement, Number) : null,
         forward: usable && forwardDps !== null ? forwardDps * shares : null,
         ttm: usable && ttmDps !== null ? ttmDps * shares : null,
-        market: usable && number(h.current_price) > 0 ? shares * Number(h.current_price) : null,
-        cost: usable && number(h.avg_price) > 0 ? shares * Number(h.avg_price) : null,
+        market: usable && price.value !== null ? shares * price.value : null,
+        cost: usable && book && !costUnderReview.has(tk) && number(h.avg_price) > 0
+          ? shares * Number(h.avg_price) : null,
       };
     });
     const m = (field, source, from, through) => metric(rows.map(r => r[field]), source, from, through);
     const ttm = m('ttm', 'company_dividends + company_actions', ttmFrom, asOf);
     const forward = m('forward', 'company_dividends + company_actions', asOf, futureEnd);
-    const ratio = (income, denom) => ({ ...income,
-      value: income.value !== null && denom.value > 0 ? income.value / denom.value * 100 : null,
-      subtotal: null, coverage: Math.min(income.coverage, denom.coverage),
-      source: income.source + ' + holdings' });
-    return { rows, metrics: {
+    const ratio = (income, denom) => {
+      const value = income.value !== null && denom.value > 0 ? income.value / denom.value * 100 : null;
+      return { ...income, value, status: status(value), subtotal: null,
+        coverage: Math.min(income.coverage, denom.coverage), source: income.source + ' + holdings' };
+    };
+    const entitlements = distributionEntitlements({ holdings, transactions, companyDividends, companyActions, coverage, transactionCoverage, asOf });
+    return { rows, entitlements, metrics: {
       received: metric([received('0001-01-01', asOf)], 'dividends', null, asOf),
-      announced: m('announced', 'company_dividends + transactions', asOf, null),
+      announced: entitlements,
       ttm, forward,
       ttmYield: ratio(ttm, m('market')), forwardYield: ratio(forward, m('market')),
       ttmYoc: ratio(ttm, m('cost')), forwardYoc: ratio(forward, m('cost')),
@@ -242,24 +380,50 @@ const FinancialEngine = (() => {
         const eligible = rows.filter(r => r.growth[years] !== null && r.market !== null);
         const weight = sum(eligible, r => r.market);
         const pct = weight > 0 ? sum(eligible, r => r.growth[years] * r.market) / weight : null;
-        return [years, { value: eligible.length === rows.length ? pct : null, subtotal: pct,
+        const value = eligible.length === rows.length ? pct : null;
+        return [years, { value, status: status(value), subtotal: pct,
           coverage: rows.length ? eligible.length / rows.length : 0,
           source: 'company_dividends + company_actions + holdings (current market weights)',
           from: shiftYear(ttmFrom, -years), through: asOf }];
+      })),
+      fixedHoldingsGrowth: Object.fromEntries([1, 3, 5, 10].map(years => {
+        const eligible = rows.filter(r => r.shares > 0 && r.currentRegular !== null && r.byYear[years] !== null);
+        const previous = sum(eligible, r => r.shares * r.byYear[years]);
+        const value = rows.length && eligible.length === rows.length && previous > 0
+          ? ((sum(eligible, r => r.shares * r.currentRegular) / previous) ** (1 / years) - 1) * 100 : null;
+        return [years, { value, status: status(value), coverage: rows.length ? eligible.length / rows.length : 0,
+          source: 'company_dividends + company_actions + fixed shares', from: shiftYear(ttmFrom, -years), through: asOf }];
       })),
       personalGrowth: metric([yoy(received(yearFrom, asOf), received(lastYear, priorEnd))], 'dividends (YTD YoY)', yearFrom, asOf),
     } };
   }
   function companyReview(reviews, ticker, asOf) {
-    const candidate = (reviews || []).filter(r => r.ticker === ticker && r.observed_on <= asOf &&
+    const candidate = (reviews || []).filter(r => r.ticker === ticker && date(r.observed_on) &&
+      date(r.period_through) && r.period_through <= r.observed_on && r.observed_on <= asOf &&
       r.verification !== 'rejected').sort((a, b) => b.period_through.localeCompare(a.period_through))[0];
-    if (!candidate || !verified(candidate, asOf) || candidate.valid_until < asOf)
+    if (!candidate || !verified(candidate, asOf) || !date(candidate.valid_until) || candidate.valid_until < asOf)
       return { sustainability: 'incomplete', valuation: 'incomplete' };
     return candidate;
   }
-  function mayAllocate(review, portfolioRow) {
-    return ['pass', 'watch'].includes(review?.sustainability) &&
-      review.valuation === 'verified' && portfolioRow?.ttmDps != null;
+  function realizedPnl(book) {
+    const values = book && Object.values(book.positions).map(p => p.realized);
+    return values && !book.oversells.length && values.every(v => v !== null) ? sum(values, Number) : null;
+  }
+  function valuationVersion(inputs) {
+    if (!inputs || typeof inputs !== 'object') return null;
+    const canonical = v => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
+      ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v;
+    return JSON.stringify(canonical(inputs));
+  }
+  function mayAllocate(review, row, context = {}) {
+    return review?.sustainability === 'pass' && review.valuation === 'verified' &&
+      number(row?.ttmDps) > 0 && number(row?.forwardDps) > 0 && row.price?.value != null &&
+      date(review.valid_until) && date(context.asOf) && review.valid_until >= context.asOf &&
+      (!row.changedOn || row.changedOn <= review.observed_on) &&
+      !!context.valuation && !!review.valuation_id && String(context.valuation.id) === review.valuation_id &&
+      String(context.valuation.date) === review.valuation_date &&
+      review.valuation_inputs === valuationVersion(context.valuation.inputs) &&
+      context.weightAllowed === true && context.deferredExit === false;
   }
   function safetyMargin(fair, price) {
     return number(fair) > 0 && number(price) > 0 ? (fair - price) / fair * 100 : null;
@@ -272,6 +436,27 @@ const FinancialEngine = (() => {
     return { volatility, downside, sharpe: volatility > 1e-9 ? (growth - riskFreeForSpan) / volatility : null,
       sortino: downside > 1e-9 ? growth / downside : null }; // MAR = 0 for both Sortino terms.
   }
-  return { calculate, ledger, reconcile, portfolioXirr, number, companyReview, mayAllocate, safetyMargin, riskRatios };
+  function monthlyReturns(index, asOf) {
+    const byMonth = new Map();
+    for (const point of index) {
+      if (!date(point.date) || point.date > asOf || !(point.idx > 0)) continue;
+      const month = point.date.slice(0, 7);
+      const end = new Date(point.date);
+      end.setUTCMonth(end.getUTCMonth() + 1, 0);
+      if (end.toISOString().slice(0, 10) > asOf || end.getTime() - Date.parse(point.date) > 7 * DAY) continue;
+      if (!byMonth.has(month) || point.date > byMonth.get(month).date) byMonth.set(month, point);
+    }
+    const points = [...byMonth.values()].sort((a, b) => a.date.localeCompare(b.date));
+    const ordinal = v => Number(v.slice(0, 4)) * 12 + Number(v.slice(5, 7));
+    if (points.some((p, i) => i && ordinal(p.date) !== ordinal(points[i - 1].date) + 1)) return null;
+    return points.slice(1).map((p, i) => p.idx / points[i].idx - 1);
+  }
+  function monthlyRisk(periods, annualRiskFree) {
+    if (!periods?.length || annualRiskFree <= -1) return null;
+    const mean = sum(periods, Number) / periods.length;
+    return riskRatios(mean * 12, periods, 12, ((1 + annualRiskFree) ** (1 / 12) - 1) * 12);
+  }
+  return { calculate, ledger, reconcile, portfolioXirr, number, companyReview, mayAllocate, safetyMargin,
+    riskRatios, monthlyReturns, monthlyRisk, quote, marketWeights, valuationVersion, status, realizedPnl };
 })();
 if (typeof module !== 'undefined') module.exports = FinancialEngine;

@@ -37,6 +37,7 @@ function evalOne({ taskType = null, sustain = 'fail', weight = 10, target = 12 }
     formatNum: (v, d) => Number(v).toFixed(d ?? 2),
     formatSAR: v => String(Math.round(v)),
     engineCfg: {}, taskTypes: taskType ? { T: taskType } : {}, taskZones: {},
+    decisionDataQuality: null, decisionWeights: null,
     zeroTargets: new Set(), valByTicker: {}, divByTicker: {}, priceAlerts: {},
     taskConflicts: {}, stockTargets: { T: { target_weight: target } },
     VAL_STALE_DAYS: 180, CAP_BUFFER: 0.75,

@@ -508,17 +508,19 @@ async function loadHistoricalData() {
   //        large portfolios and corrupts XIRR / CWA / cap-growth calculations
   // هذه الصفحة تختص بمحفظة التقاعد الاستثمارية فقط (أسهم + ما تنتجه من توزيعات).
   // لا نجلب العقارات ولا صافي الثروة — مسار صافي الثروة عبر الزمن موجود في صفحته المستقلة.
-  const [rTx, rDiv, rH, rCf, issuerSources, cashSource] = await Promise.all([
+  const [rTx, rDiv, rH, rCf, issuerSources, cashSource, proof] = await Promise.all([
     FinancialData.portfolioTable(supabaseClient, 'transactions'),
     FinancialData.portfolioTable(supabaseClient, 'dividends'),
     FinancialData.portfolioTable(supabaseClient, 'holdings'),
     FinancialData.portfolioTable(supabaseClient, 'cashflow_entries'),
     FinancialData.issuer(supabaseClient), FinancialData.read(supabaseClient, 'portfolio_cash'),
+    FinancialData.portfolioEvidence(supabaseClient),
   ]);
-  return calculateForecastHistory(rTx, rDiv, rH, rCf, issuerSources, cashSource.rows?.length === 1 ? cashSource.rows[0].amount : null);
+  return calculateForecastHistory(rTx, rDiv, rH, rCf, issuerSources,
+    cashSource.rows?.length === 1 ? cashSource.rows[0].amount : null, proof);
 }
 
-function calculateForecastHistory(rTx, rDiv, rH, rCf, issuerSources, cash) {
+function calculateForecastHistory(rTx, rDiv, rH, rCf, issuerSources, cash, transactionCoverage) {
   const txRows  = rTx.data  || [];
   const divRows = rDiv.data || [];
   const hRows   = rH.data   || [];
@@ -559,8 +561,11 @@ function calculateForecastHistory(rTx, rDiv, rH, rCf, issuerSources, cash) {
   });
   if (currentValue > 0) xirrFlows.push({ date: new Date(), amount: currentValue });
 
-  const financial = FinancialData.fromSources(hRows, issuerSources, { dividends: rDiv.data, transactions: rTx.data });
-  const xirrResult = FinancialEngine.portfolioXirr({ holdings: rH.data, cash, cashflows: rCf.data, asOf: FinancialData.day(), solve: computeXIRR }).value;
+  const financial = FinancialData.fromSources(hRows, issuerSources, { dividends: rDiv.data, transactions: rTx.data, transactionCoverage });
+  const xirrMetric = FinancialData.returnMetric({ holdings: rH.data, cash, cashflows: rCf.data,
+    dividends: rDiv.data, transactions: rTx.data, solve: computeXIRR }, transactionCoverage);
+  const xirrResult = xirrMetric.value;
+  financial.metrics.xirr = xirrMetric;
 
   // عائد الأرباح السنوي: نستخدم آخر 12 شهراً فعلية (TTM) ÷ القيمة السوقية الحالية
   // TTM أدق من «متوسط آخر سنتين تقويميتين» لأن السنة التقويمية الحالية غالباً
@@ -3852,7 +3857,7 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
   window.buildForecastReview = data => {
     const rows = data => ({ data });
     _hist = calculateForecastHistory(rows(data.transactions), rows(data.dividendRecords),
-      rows(data.holdings), rows(data.cashflows), data.issuerSources, data.cashForReturn);
+      rows(data.holdings), rows(data.cashflows), data.issuerSources, data.cashForReturn, data.transactionCoverage);
     buildScenarios();
     const start = new Date();
     const horizonYears = Math.max(1, _hist.fireGoal.target_year - start.getFullYear());

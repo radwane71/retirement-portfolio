@@ -352,6 +352,21 @@ function renderReviewState(kind) {
 }
 
 let targetDecisionData = null;
+function setTargetDecisionData(sources, valuations) {
+  if (!sources) { targetDecisionData = null; return; }
+  const weights = FinancialEngine.marketWeights(holdings, FinancialData.day());
+  const latest = Object.fromEntries(valHistNewestFirst(valuations).reverse().map(v =>
+    [String(v.inputs?.ticker || '').trim().toUpperCase(), v]));
+  const context = Object.fromEntries(holdings.map(h => {
+    const weight = weights?.byTicker[h.ticker];
+    const v = latest[h.ticker];
+    return [h.ticker, { weightAllowed: weight != null && stockTargets[h.ticker] != null &&
+      weight < stockTargets[h.ticker] && weight < tgCapOf(h.ticker),
+      deferredExit: Boolean(tgDeferredExits[h.ticker]),
+      valuation: v?.results?.fairValueUnreliable ? null : v }];
+  }));
+  targetDecisionData = FinancialData.decisionInputs(holdings, sources, context);
+}
 async function loadAll() {
   const [usRes, hRes, stRes, secRes, taskRes, engRes, issuerSources] = await Promise.all([
     supabaseClient.from('user_stocks').select('*').order('ticker'),
@@ -384,10 +399,6 @@ async function loadAll() {
   }
 
   userStocks = usRes.data || [];
-  targetDecisionData = FinancialData.decisionInputs([
-    ...(hRes.data || []), ...userStocks.filter(s => !(hRes.data || []).some(h => h.ticker === s.ticker))
-      .map(s => ({ ...s, shares: 1 })),
-  ], issuerSources);
   holdings   = hRes.data || [];
   engineCfg  = (engRes && typeof engRes === 'object') ? engRes : {};
 
@@ -440,7 +451,9 @@ async function loadAll() {
   // السجل مرتّب بالأحدث أولاً (unshift)، فأول عملية نصادفها لكل رمز هي الأحدث.
   try { tgDeferredExits = (await loadUserSetting('deferred_exits_v1')) || {}; }
   catch (_) { tgDeferredExits = {}; }
-  readTargetValuations(await loadUserSetting('valuation_history_v1').catch(() => []));
+  const valuations = await loadUserSetting('valuation_history_v1').catch(() => []);
+  readTargetValuations(valuations);
+  setTargetDecisionData(issuerSources, valuations);
 
   renderStockTargets();
   renderSectorTargets();
@@ -854,6 +867,7 @@ function renderStockTargets() {
 // ── رسم جدول القطاعات ──────────────────────────────────────
 function renderSectorTargets() {
   const tbody = document.getElementById('sector-targets-tbody');
+  const currentWeightsKnown = targetDecisionData == null || !!FinancialEngine.marketWeights(holdings, FinancialData.day());
 
   // القطاعات الظاهرة: من holdings.sector (ما أدخله المستخدم) + أي أهداف محفوظة
   const sectorSet = new Set([
@@ -918,13 +932,14 @@ function renderSectorTargets() {
         ${capBreachTgt ? `<div class="mini-warn" title="هدف القطاع يتجاوز السقف الدستوري ${TG_CAP_SECTOR}% + سماح ${TG_SECTOR_BUFFER}%">⛔ هدف فوق السقف</div>` : ''}
       </td>
       <td class="wcell">
-        <div class="wcell-num num bold ${al.cls}">${current.toFixed(2)}%<span class="wcell-tgt small text-muted"> / هدف ${target ? target + '%' : '—'}</span></div>
-        ${weightMeterHtml({
+        <div class="wcell-num num bold ${currentWeightsKnown ? al.cls : 'text-muted'}">${currentWeightsKnown ? current.toFixed(2) + '%' : 'غير مكتمل'}<span class="wcell-tgt small text-muted"> / هدف ${target ? target + '%' : '—'}</span></div>
+        ${currentWeightsKnown ? weightMeterHtml({
           current, target, cap: TG_CAP_SECTOR, scale: _secScaleMax, state: al.state,
           title: `وزن القطاع ${current.toFixed(2)}% · الهدف ${target || 0}% · السقف الدستوري ${TG_CAP_SECTOR}% (+${TG_SECTOR_BUFFER} سماح)`,
-        })}
+        }) : ''}
       </td>
-      <td class="stcell">${tagHtml(al.icon, al.label, al.state || '')}${capBreachNow ? tagHtml('⛔', `فوق سقف ${TG_CAP_SECTOR}%`, 'bad') : ''}</td>
+      <td class="stcell">${currentWeightsKnown ? tagHtml(al.icon, al.label, al.state || '') +
+        (capBreachNow ? tagHtml('⛔', `فوق سقف ${TG_CAP_SECTOR}%`, 'bad') : '') : 'سعر السوق بحاجة إلى توثيق'}</td>
     </tr>`;
   }).join('');
 
@@ -936,8 +951,8 @@ function renderSectorTargets() {
   stfoot.innerHTML = `<tr class="tfoot-row">
     <td><strong class="small">الإجمالي</strong></td>
     <td class="small text-muted">الهدف: <span id="sector-target-sum">—</span></td>
-    <td class="num bold ${secCurrCls}">${totalSecCurrentPct.toFixed(2)}%</td>
-    <td><span class="small text-muted">${Math.abs(totalSecCurrentPct - 100) < 0.1 ? '✅ يساوي 100%' : Math.abs(totalSecCurrentPct - 100) < 1 ? '≈ 100%' : totalSecCurrentPct < 100 ? 'بقي ' + (100 - totalSecCurrentPct).toFixed(2) + '%' : 'تجاوز بـ ' + (totalSecCurrentPct - 100).toFixed(2) + '%'}</span></td>
+    <td class="num bold ${secCurrCls}">${currentWeightsKnown ? totalSecCurrentPct.toFixed(2) + '%' : 'غير مكتمل'}</td>
+    <td><span class="small text-muted">${!currentWeightsKnown ? '—' : Math.abs(totalSecCurrentPct - 100) < 0.1 ? '✅ يساوي 100%' : Math.abs(totalSecCurrentPct - 100) < 1 ? '≈ 100%' : totalSecCurrentPct < 100 ? 'بقي ' + (100 - totalSecCurrentPct).toFixed(2) + '%' : 'تجاوز بـ ' + (totalSecCurrentPct - 100).toFixed(2) + '%'}</span></td>
   </tr>`;
 
   // تحديث سهام الترتيب في الهيدر
@@ -1606,6 +1621,11 @@ function runRebalancing(review = null) {
   const includePlanned = _incPlannedEl ? _incPlannedEl.checked : true;
   const resultEl     = review ? {} : document.getElementById('reb-result');
   if (!resultEl) return;
+  if (targetDecisionData && !FinancialEngine.marketWeights(holdings, FinancialData.day())) {
+    if (review) return { budget, reason: 'أسعار السوق غير مكتملة' };
+    resultEl.textContent = 'حساب إعادة التوازن معلق لحين توثيق تواريخ أسعار السوق';
+    return;
+  }
 
   if (budget <= 0) {
     resultEl.innerHTML = `<div class="empty-state">
@@ -2279,9 +2299,6 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
   window.buildTargetsReview = data => {
     userStocks = data.userStocks;
     holdings = data.holdings;
-    targetDecisionData = data.issuerSources ? FinancialData.decisionInputs([
-      ...holdings, ...userStocks.filter(s => !holdings.some(h => h.ticker === s.ticker)).map(s => ({ ...s, shares: 1 })),
-    ], data.issuerSources) : null;
     engineCfg = data.config;
     totalValue = holdings.reduce((sum, h) => sum + (+h.shares * +h.current_price), 0);
     stockTargets = Object.fromEntries(data.stockTargets.map(t => [t.ticker, +t.target_pct]));
@@ -2299,6 +2316,7 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
       stockZones[task.ticker] = { entry_price: zone.entry_price, exit_price: zone.exit_price };
     }
     readTargetValuations(data.valuations);
+    setTargetDecisionData(data.issuerSources, data.valuations);
     tgReviewDates = data.overrideDates || {};
     const planned = +data.retGoal?.planned_monthly;
     const budget = planned > 0 ? planned : MONTHLY_INJECTION;

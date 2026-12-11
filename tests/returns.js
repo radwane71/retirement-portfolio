@@ -265,7 +265,7 @@ if (typeof ctx.showReturnsInfo === 'function') {
     !/إجمالي العائد منذ البداية/.test(dashHtml) && !/إجمالي العائد منذ البداية/.test(dashJs),
     'الاسم القديم باقٍ — رقمان لسؤال واحد');
   t('XIRR للمحفظة يستعمل المحرك المشترك',
-    /FinancialEngine\.portfolioXirr/.test(src));
+    /FinancialData\.returnMetric/.test(src));
 }
 
 // ══════════════════════════════════════════════════════════════════════

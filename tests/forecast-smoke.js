@@ -31,8 +31,8 @@ const iso = d => new Date(TODAY - d * 86400000).toISOString().slice(0, 10);
 
 const TABLES = {
   holdings: [
-    { ticker: '2222', name: 'أرامكو', sector: 'الطاقة', shares: 100, avg_price: 30, current_price: 32 },
-    { ticker: '1120', name: 'الراجحي', sector: 'البنوك', shares: 200, avg_price: 70, current_price: 78 },
+    { ticker: '2222', name: 'أرامكو', sector: 'الطاقة', shares: 100, avg_price: 30, current_price: 32, price_as_of: iso(1) },
+    { ticker: '1120', name: 'الراجحي', sector: 'البنوك', shares: 200, avg_price: 70, current_price: 78, price_as_of: iso(1) },
   ],
   // ⚠️ عمود `year` موجود في الجدول الحقيقي ويُقرأ في js/forecast.js:577.
   // إغفاله في العيّنة كان يُنتج NaN يسري إلى معدّل النمو — وهو ما كشف

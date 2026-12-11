@@ -310,6 +310,7 @@ async function refreshPrices(silent = false) {
           // AUDIT-FIX (2026-07): لا تدُس السعر اليدوي (price_manual) بالتحديث التلقائي
           if (json.prices[h.ticker] != null && !h.price_manual) {
             h.current_price = json.prices[h.ticker];
+            h.price_as_of = json.marketDates?.[h.ticker] ?? null;
             _priceTimestamps[h.ticker] = nowISO;   // ← سجّل وقت التحديث
           }
         });
@@ -513,6 +514,7 @@ async function loadAllData() {
 
   holdings = rH.data || [];
   const issuerSources = await FinancialData.issuer(supabaseClient);
+  const transactionCoverage = await FinancialData.portfolioEvidence(supabaseClient);
 
   // المهام اليدوية الفعّالة لكل سهم (أحدث مهمة لكل رمز)
   stockTaskMap = {};
@@ -615,54 +617,7 @@ async function loadAllData() {
   const totalGrantTickers = Object.keys(grantMap).length;
 
   // ── ر/خ المحقق من البيع (دقيق بعد الرسوم) ────────────────
-  // F-6: WAC زمني — نمشي على المعاملات بترتيبها التاريخي ونستخدم متوسط التكلفة
-  // وقت كل عملية بيع (لا متوسط نهائي يشمل مشتريات لاحقة). مطابق لمنهج
-  // transactions.js (renderTxStats) لضمان توافق الرقم بين الصفحتين.
-  //   • تكلفة الشراء (t.total) تشمل العمولة + الضريبة
-  //   • أسهم المنح تُضاف بتكلفة صفر فتخفض المتوسط (WAC حقيقي)
-  //   • t.total للبيع = القيمة − العمولة − الضريبة (صافي ما دخل جيبك)
-  let realizedPnL = 0;
-  {
-    // AUDIT-FIX 2026-08: السجلات بلا تاريخ توضع في نهاية الترتيب صراحة
-    // (كانت المقارنة NaN فتترك موضعها غير محدد)
-    // ⚠️ التاريخ وحده لا يكفي: معاملتان في اليوم نفسه ترتيبهما غير محدَّد،
-    // وإن سبق البيعُ شراءَه صار متوسط التكلفة صفراً و**كامل عائد البيع
-    // ربحاً محقَّقاً**. القاعدة المحاسبية: الاقتناء قبل التصرّف — لا يُباع
-    // ما لم يُملَك بعد. (نفس ترتيب `txSortForWAC` في js/transactions.js.)
-    const _txRank = { buy: 0, grant: 0, sell: 1 };
-    const sortedTx = txRows.slice().sort((a, b) => {
-      if (!a.date && !b.date) return 0;
-      if (!a.date) return 1;
-      if (!b.date) return -1;
-      return (new Date(a.date) - new Date(b.date))
-          || ((_txRank[a.type] ?? 0) - (_txRank[b.type] ?? 0))
-          || String(a.created_at || '').localeCompare(String(b.created_at || ''))
-          || String(a.id || '').localeCompare(String(b.id || ''));
-    });
-    const costMap  = {}; // ticker → { shares, totalCost (شاملة عمولة + ضريبة) }
-    sortedTx.forEach(t => {
-      if (!costMap[t.ticker]) costMap[t.ticker] = { shares: 0, totalCost: 0 };
-      const m = costMap[t.ticker];
-      if (t.type === 'buy') {
-        m.totalCost += +t.total;
-        m.shares    += +t.shares;
-      } else if (t.type === 'grant') {
-        m.shares    += +t.shares;            // منحة: تكلفة صفر
-      } else if (t.type === 'sell') {
-        // ⚠️ البيع يُقَصّ على المملوك — كماً **وعائداً معاً**. كان العدد بلا
-        // قصّ، فبيعُ 150 من 100 مملوكة يسجّل ربح خمسين سهماً لا تملكها.
-        // (`syncHoldingsFromTx` في هذا الملف نفسه تقصّ — كان الملف يناقض نفسه.)
-        const sellShares      = Math.min(+t.shares, m.shares);
-        const sellRatio       = (+t.shares > 0) ? sellShares / +t.shares : 0;
-        const avgCostPerShare = m.shares > 0 ? m.totalCost / m.shares : 0;
-        const costOfSold      = avgCostPerShare * sellShares;
-        realizedPnL += (+t.total) * sellRatio - costOfSold;
-        // خصم التكلفة بعدد الأسهم (لا بالنسبة) — مطابق recomputeHoldingFromTx
-        m.totalCost = Math.max(0, m.totalCost - costOfSold);
-        m.shares    = Math.max(0, m.shares - sellShares);
-      }
-    });
-  }
+  const realizedPnL = FinancialEngine.realizedPnl(FinancialEngine.ledger(txRows, FinancialData.day()));
 
   // ── القيمة السوقية والتكلفة ──────────────────────────────
   const totalValue = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
@@ -820,13 +775,13 @@ async function loadAllData() {
   // AUDIT-FIX (2026-07): نبني أيضاً fwdByTicker (دخل متوقع لكل رمز) ليستخدمه
   // كرت «الدخل حسب القطاع» بتوزيعات فعلية بدل التوزيع بنسبة القيمة السوقية.
 
-  const financial = FinancialData.fromSources(holdings, issuerSources, { dividends: divRows, transactions: txRows });
+  const financial = FinancialData.fromSources(holdings, issuerSources, { dividends: divRows, transactions: txRows, transactionCoverage });
   const fwdProjected = financial.metrics.forward.value;
   const divYieldFwd = financial.metrics.forwardYoc.value;
   const fwdByTicker = Object.fromEntries(financial.rows.filter(r => r.forward != null).map(r => [r.ticker, r.forward]));
   const _fwdStale = [];
-  const xirrMetric = FinancialEngine.portfolioXirr({ holdings, cash: rCash.data?.amount,
-    cashflows: rCf.data, asOf: FinancialData.day(), solve: computeXIRR });
+  const xirrMetric = FinancialData.returnMetric({ holdings, cash: rCash.data?.amount,
+    transactions: txRows, dividends: divRows, cashflows: rCf.data, solve: computeXIRR }, transactionCoverage);
   const xirr = xirrMetric.value;
 
   // ── تركيز السهم الواحد — مخاطرة مباشرة على محفظة التقاعد ──────
@@ -1177,7 +1132,7 @@ function renderStats() {
     if (s.xirr == null) {
       xirrEl.textContent = '—';
       xirrEl.className = 'value num text-muted';
-      setText('stat-xirr-sub', 'يحتاج معاملات شراء وبيع/توزيعات');
+      setText('stat-xirr-sub', 'غير مكتمل · تحقق من تاريخ الأسعار والتدفقات والنقد');
     } else {
       const _m = assessMetricMaturity('return', s.mCtx);
       xirrEl.innerHTML = (s.xirr >= 0 ? '+' : '') + s.xirr.toFixed(2) + '%' + maturityBadge(_m.level, _m.reason);
@@ -1188,7 +1143,7 @@ function renderStats() {
         const subEl = g('stat-xirr-sub');
         if (subEl) subEl.style.color = 'var(--danger)';
       } else {
-        setText('stat-xirr-sub', 'سنوياً — يشمل التوقيت والتوزيعات');
+        setText('stat-xirr-sub', `سنوياً · ${FinancialData.statusLabel[s.xirrMetric?.status] || 'غير مكتمل'}`);
         const subEl = g('stat-xirr-sub');
         if (subEl) subEl.style.color = '';
       }
@@ -1377,6 +1332,12 @@ function showStockAlertDetail(ticker) {
 
 function renderPortfolioHealthCard() {
   const el = document.getElementById('portfolio-health-card');
+  if (el && window._ds?.financial && (window._ds.financial.metrics.forward.value == null ||
+      !FinancialEngine.marketWeights(holdings, FinancialData.day()))) {
+    el.style.display = '';
+    el.textContent = 'درجة صحة المحفظة غير مكتملة · يلزم توثيق الدخل المتوقع وأسعار السوق';
+    return;
+  }
   if (!el) return;
 
   const totalVal = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
@@ -2484,13 +2445,14 @@ function renderInsights(s, totalValue, costBasis, pnl, pnlPct) {
   }
 
   // ── بطاقة 6: ر/خ محقق من البيع ───────────────────────────
-  const rpnl = s.realizedPnL || 0;
+  const rpnl = s.realizedPnL;
   const rpnlEl = g('ins-realized-pnl');
   if (rpnlEl) {
-    rpnlEl.textContent = (rpnl >= 0 ? '+' : '') + formatSAR(rpnl, true);
-    rpnlEl.className   = 'value num ' + (rpnl >= 0 ? 'text-success' : 'text-danger');
+    rpnlEl.textContent = rpnl == null ? 'غير مكتمل' : formatSAR(rpnl, true);
+    rpnlEl.className   = 'value num ' + (rpnl == null ? 'text-muted' : rpnl >= 0 ? 'text-success' : 'text-danger');
   }
-  setText('ins-realized-sub', rpnl >= 0 ? 'عمليات البيع حققت ربحاً ✅' : 'عمليات البيع حققت خسارة ⚠️');
+  setText('ins-realized-sub', rpnl == null ? 'يحتاج دفتر المعاملات إلى إثبات ترتيب التنفيذ أو المطابقة'
+    : rpnl >= 0 ? 'عمليات البيع حققت ربحاً ✅' : 'عمليات البيع حققت خسارة ⚠️');
 
   // ── بطاقة 7: العائد التوزيعي — يُحدَّث عبر switchYieldTab ──
   // (يُستدعى من renderStats بعد هذه الدالة)
@@ -2635,6 +2597,15 @@ function setSectorMode(mode) {
 }
 
 function renderSectorChart() {
+  if (typeof FinancialEngine !== 'undefined' && holdings.length &&
+      !FinancialEngine.marketWeights(holdings, FinancialData.day())) {
+    if (sectorChart) { sectorChart.destroy(); sectorChart = null; }
+    const chart = document.getElementById('sectorChart-container');
+    const area = document.getElementById('sector-alt-area');
+    if (chart) chart.style.display = 'none';
+    if (area) { area.style.display = ''; area.textContent = 'الأوزان القطاعية غير مكتملة · تاريخ سعر سوقي مفقود أو قديم'; }
+    return;
+  }
   const sectorMap = {};
   holdings.forEach(h => { const k = (h.sector || '').trim() || 'أخرى'; sectorMap[k] = (sectorMap[k] || 0) + +h.shares * +h.current_price; });
   const total   = Object.values(sectorMap).reduce((a, v) => a + v, 0);
@@ -2804,6 +2775,14 @@ function setWeightMode(mode) {
 }
 
 function renderWeightChart() {
+  if (typeof FinancialEngine !== 'undefined' && holdings.length &&
+      !FinancialEngine.marketWeights(holdings, FinancialData.day())) {
+    const chart = document.getElementById('weightChart-container');
+    const area = document.getElementById('weight-alt-area');
+    if (chart) chart.style.display = 'none';
+    if (area) { area.style.display = ''; area.textContent = 'الأوزان غير مكتملة · أسعار السوق بحاجة إلى توثيق'; }
+    return;
+  }
   const wTotal = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
   const wSorted = [...holdings].sort((a, b) => {
     const av = wTotal > 0 ? +a.shares * +a.current_price / wTotal : 0;
@@ -3199,12 +3178,13 @@ async function onHoldingSaved(id, field, val) {
     // تعديل السعر يدوياً = سعر حالي حقيقي: اختم وقت التحديث حتى لا يُعتبر قديماً
     const nowISO = new Date().toISOString();
     h.price_updated_at = nowISO;
+    h.price_as_of = null;
     _priceTimestamps[h.ticker] = nowISO;
     _savePriceTimestamps();
     // AUDIT-FIX 2026-08: فحص خطأ التحديث — فشله الصامت كان يترك السعر اليدوي
     // عرضة للدوس في refresh التالي دون علم المستخدم
     const { error } = await supabaseClient.from('holdings')
-      .update({ price_manual: true, price_updated_at: nowISO }).eq('id', id);
+      .update({ price_manual: true, price_updated_at: nowISO, price_as_of: null }).eq('id', id);
     if (error) {
       console.warn('price_manual update failed:', error);
       showToast('⚠️ تعذّر حفظ علامة السعر اليدوي — قد يُستبدل بالتحديث التلقائي', 'warning');
@@ -3970,6 +3950,7 @@ function openModal(id = null) {
     g('h-shares').value    = h.shares;
     g('h-avg-price').value = h.avg_price;
     g('h-cur-price').value = h.current_price;
+    g('h-price-as-of').value = h.price_as_of || '';
     g('h-target-wt').value = stockTargets[h.ticker] ?? '';
   } else {
     g('holding-form').reset();
@@ -3993,6 +3974,7 @@ async function saveHolding(e) {
     shares:        +g('h-shares').value    || 0,
     avg_price:     +g('h-avg-price').value || 0,
     current_price: +g('h-cur-price').value || 0,
+    price_as_of: g('h-price-as-of').value || null,
   };
 
   // AUDIT-FIX 2026-08: الختم فقط عند تغيّر السعر فعلاً (كان يُختم مع أي تعديل اسم/قطاع

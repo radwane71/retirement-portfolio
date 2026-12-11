@@ -136,6 +136,8 @@ const VAL_STALE_DAYS = 180; // آخر تقييم أقدم من 6 أشهر = قد
 const REVIEW_CYCLE_DAYS = CYCLE_DAYS; // المصدر الوحيد: constitution.js
 let engineCfg    = {}; // ticker → مدخلات المحرّك اليدوية (استدامة/قيادي/نوع/عادلة يدوية)
 let decisionDataQuality = null;
+let decisionWeights = null;
+let decisionBook = null;
 let _results     = []; // مخرجات التقييم لكل سهم (للتصدير)
 
 // ══════════════════════════════════════════════════════════════════════
@@ -480,8 +482,8 @@ function sustainabilityOf(h) {
   if (decisionDataQuality) {
     const assessed = decisionDataQuality[h.ticker];
     const status = assessed?.review.sustainability;
-    if (status === 'fail' && assessed.row.ttmDps != null) {
-      return { status: 'fail', reason: 'فشل في مراجعة الاستدامة الموثقة', signalKeys: [] };
+    if (status === 'fail') {
+      return { status: 'watch', reason: 'مراجعة الشركة سلبية · يلزم تأكيد إشارة المحفظة وشروط الخروج', signalKeys: [] };
     }
     if (!assessed?.allowed) return { status: 'unknown', reason: 'مدخلات مالية جوهرية غير مكتملة', signalKeys: [] };
     return { status, reason: 'مراجعة استدامة موثقة', signalKeys: [] };
@@ -758,7 +760,8 @@ function evaluateHolding(h, ctx) {
     entryPrice: zones?.accumulate ?? null,
     exitPrice:  zones?.liquidate  ?? null,
     gaps, specialNote: note,
-    fairValue: val && val.fair ? val.fair.avg : null, valDate: val ? val.date : null,
+    fairValue: val && val.fair && (!decisionDataQuality || decisionDataQuality[h.ticker]?.allowed)
+      ? val.fair.avg : null, valDate: val ? val.date : null,
     valFair: val && val.fair ? val.fair : null, valInputs: val ? val.inputs : null,
     valAgeDays: valAge, valStale, stabilizationFlag: val ? val.stabilizationFlag : null,
     stabilizationSeries: val ? val.stabilizationSeries : null,
@@ -767,6 +770,16 @@ function evaluateHolding(h, ctx) {
     blueChip: isBlueChip(h), dev, devBand, overCap, severity: 'green',
     category: categoryOf(h),                 // م.25 — الفئة وسببها وما ينقصها
   };
+  if (decisionDataQuality && (!decisionWeights || !FinancialEngine.quote(h, FinancialData.day()).value)) {
+    return { ...base, weight: null, price: null, value: null, dev: null, overCap: false, action: 'monitor',
+      label: 'القرار غير مكتمل', severity: 'monitor', priority: 1.2, priceQualified: false,
+      reason: 'يتطلب القرار أسعاراً سوقية حديثة ومؤرخة لجميع الحيازات لحساب الوزن' };
+  }
+  if (decisionDataQuality && (!decisionBook || decisionBook.orderAmbiguities.some(r => r.ticker === h.ticker) ||
+      decisionBook.oversells.some(r => r.ticker === h.ticker))) {
+    return { ...base, action: 'monitor', label: 'تكلفة الحيازة غير مكتملة', severity: 'monitor', priority: 1.2,
+      priceQualified: false, reason: 'يحتاج السهم مطابقة ترتيب التنفيذ وتكلفة الحيازة' };
+  }
 
   // ── P0.1: قرار تصفية صريح منك — هدف صفر أو مهمة «تصفية» ────────────
   // AUDIT-FIX (2026-08-18): المحرّك كان يحترم مهمة «مراقبة» (يخفّض التصفية إلى
@@ -1023,7 +1036,7 @@ async function init() {
 
 async function loadAll() {
   const [rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal, issuerSources] = await Promise.all([
-    supabaseClient.from('holdings').select('ticker, name, sector, shares, avg_price, current_price, price_updated_at, price_manual').order('ticker'),
+    supabaseClient.from('holdings').select('*').order('ticker'),
     supabaseClient.from('stock_targets').select('ticker, target_pct'),
     loadUserSetting(ENGINE_STORE_KEY),
     supabaseClient.from('portfolio_tasks')
@@ -1031,7 +1044,7 @@ async function loadAll() {
       .eq('status', 'active').order('updated_at', { ascending: false }),
     supabaseClient.from('dividends').select('ticker, amount, date').eq('is_archived', false),
     loadUserSetting(ENGINE_VAL_KEY),
-    supabaseClient.from('transactions').select('ticker, type, shares, date, total, price, commission, vat').eq('is_archived', false),
+    FinancialData.portfolioTable(supabaseClient, 'transactions'),
     // دفتر المراجعة — لعرض آخر مراجعة لكل سهم داخل التقرير وحساب استحقاق الدورة (§5)
     supabaseClient.from('review_log').select('ticker, review_date, notes').order('review_date', { ascending: false }),
     loadUserSetting(ZERO_TARGETS_KEY),
@@ -1070,7 +1083,9 @@ function prepareDecisionData({
   }
 
   holdings = rH.data || [];
-  decisionDataQuality = issuerSources ? FinancialData.decisionInputs(holdings, issuerSources) : null;
+  decisionDataQuality = null;
+  decisionWeights = null;
+  decisionBook = null;
   stockTargets = {};
   (rT.data || []).forEach(r => { stockTargets[r.ticker] = r; });
   sectorTargets = {};
@@ -1157,6 +1172,7 @@ function prepareDecisionData({
     const avgNum = (entry.results?.fairValueAvg != null && isFinite(+entry.results.fairValueAvg) && +entry.results.fairValueAvg > 0)
       ? +entry.results.fairValueAvg : null;
     const rec = {
+      original: { id: entry.id, date: entry.date, inputs: entry.inputs },
       // نصّ التاريخ يعلو على المعرّف. كان المعرّف يكفي حين كان كلٌّ منها
       // Date.now() وقت الحساب، لكن العمليات التاريخية المستورَدة معرّفاتها
       // مصطنعة (1.7e12 ≈ نوفمبر 2023) — فتقييم السنة المالية 2017 يبدو
@@ -1194,6 +1210,20 @@ function prepareDecisionData({
     if (!valByTicker[tk]) valByTicker[tk] = rec;          // بعد الفرز: أول ظهور = الأحدث
     else if (!prevValByTicker[tk]) prevValByTicker[tk] = rec; // ثاني ظهور = التقييم السابق مباشرة
   });
+  if (issuerSources) {
+    decisionWeights = FinancialEngine.marketWeights(holdings, FinancialData.day());
+    decisionBook = FinancialEngine.ledger(rTx.data, FinancialData.day());
+    const eligibility = Object.fromEntries(holdings.map(h => {
+      const weight = decisionWeights?.byTicker[h.ticker];
+      const cap = capOf(h);
+      const saved = valByTicker[h.ticker];
+      const age = valAgeDays(saved);
+      return [h.ticker, { weightAllowed: weight != null && weight < cap,
+        deferredExit: Boolean(deferredExits[h.ticker]), valuation: age != null && age >= 0 &&
+          age <= VAL_STALE_DAYS && !saved.unreliable ? saved.original : null }];
+    }));
+    decisionDataQuality = FinancialData.decisionInputs(holdings, issuerSources, eligibility);
+  }
   // فحص قاعدة التثبيت: القيمة العادلة ارتفعت، هل ارتفعت الأرباح/FCF/التوزيع فعلاً معها؟
   Object.keys(valByTicker).forEach(tk => {
     const cur = valByTicker[tk], prev = prevValByTicker[tk];
@@ -1745,6 +1775,10 @@ function buildTargetPlan(valAware) {
     // م.18 — «بيانات تجاوزت الحد تُعلَّم ⚠️ ولا يُبنى عليها **قرار وزن**».
     // بطاقة السهم كانت توقف كل إشارة سعرية، والخطة تمضي وتُصدر أمر تخفيف
     // على وزنٍ مشتقٍّ من السعر القديم نفسه. الشاشة الواحدة تقول الأمرين.
+    if (r.priceQualified === false) {
+      out.deferred.push(mkBlocked(r, null, 'الأوزان والأسعار غير مكتملة'));
+      return;
+    }
     if (priceAlerts && priceAlerts[r.ticker]) {
       out.deferred.push(mkBlocked(r, price,
         `السعر عمره ${priceAlerts[r.ticker].days} يوماً (الحدّ ${PRICE_DECISION_MAX_DAYS} — م.18). `
@@ -2877,6 +2911,8 @@ const _sgn = n => (n >= 0 ? '+' : '−') + formatNum(Math.abs(n));
 function actionPlanOf(r, totalValue) {
   const p = r.price, V = r.value, T = totalValue;
   if (!(p > 0) || !(T > 0)) return null;
+  if (decisionDataQuality && ['exit', 'trim'].includes(r.action) &&
+      (!(r.avgCost > 0) || p < r.avgCost)) return null;
 
   if (r.action === 'exit') {
     return { verb: 'بيع كامل', shares: r.shares, amount: V, cash: V, toWeight: 0 };

@@ -281,10 +281,9 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
   t('الاستقراء مشروط باكتمال الدورة', /_canExtrapolate = daysElapsed >= 180 && daysElapsed >= _cycleDays/.test(d),
     'موزّع سنوي كان يُقرأ +55% أعلى من الحقيقة');
   t('الأساس المُستخدَم مُعلَن في الشرح', /s\.annBasis === 'extrapolated'/.test(d));
-  t('الربح المحقق يُقَصّ على المملوك',
-    /const sellShares      = Math\.min\(\+t\.shares, m\.shares\)/.test(d)
-    && /realizedPnL \+= \(\+t\.total\) \* sellRatio - costOfSold/.test(d));
-  t('ترتيب اليوم الواحد: الاقتناء قبل التصرّف', /_txRank = \{ buy: 0, grant: 0, sell: 1 \}/.test(d));
+  t('الربح المحقق في اللوحة يقرأ دفتر التنفيذ المشترك',
+    /FinancialEngine\.realizedPnl\(FinancialEngine\.ledger\(txRows/.test(d));
+  t('لا افتراض شراء قبل البيع داخل لوحة التحكم', !/const _txRank =/.test(d));
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -389,17 +388,16 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
 {
   const p = fs.readFileSync(ROOT + 'js/performance.js', 'utf8');
 
-  t('XIRR للمحفظة يستخدم التدفقات الخارجية', /cashflows: externalSource.rows/.test(p) && /FinancialEngine\.portfolioXirr/.test(p));
+  t('XIRR للمحفظة يستخدم التدفقات الخارجية', /cashflows: externalSource.rows/.test(p) && /FinancialData\.returnMetric/.test(p));
   t('والمستبعَد يُعلَن بالاسم', /خارج XIRR:/.test(p) && /xirrExcluded/.test(p));
   t('الادّعاء «XIRR لا يحتاج أسعاراً» أُزيل', !/لا يحتاج أسعاراً/.test(p));
 
   t('divReceived تُسقط المُعلَن غير المصروف',
-    /const dt = \(typeof dividendFlowDate === 'function'\)\n      \? dividendFlowDate\(d\) : \(d\.date \? new Date\(d\.date\) : null\);/.test(p),
+    /\? dividendFlowDate\(d\) : \(d\.date \? new Date\(d\.date\) : null\);/.test(p),
     'كان «استرددتَ كامل رأس مالك» يظهر من دفعة لم تُصرَف');
 
-  t('الدخل المتوقَّع بمجموع DPS آخر 12 شهراً',
-    /_fwdBasis\[ticker\]\.basis = 'ttm';/.test(p) && /return ttmDps \* remainingShares;/.test(p),
-    'المنهج القديم (وسيط × دورية) نقضه المالك في 2026-08 ويبخس النمط السعودي 60%');
+  t('الدخل المتوقَّع في الأداء يقرأ سجل الشركات المركزي',
+    /const forwardAnnualDiv = ticker => corporateRows.get\(ticker\)\?\.forward/.test(p));
   t('لا وسيط دفعة × دورية متبقٍّ',
     !/const recent = dpsSeries\.slice\(-freq\)\.sort/.test(p));
 

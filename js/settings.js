@@ -1622,10 +1622,11 @@ async function exportMonthlyReviewMD() {
     const dividendAsOf = new Date();
     const dividends = dividendRecords.filter(d => dividendFlowDate(d, dividendAsOf));
     const issuerSources = await FinancialData.issuer(supabaseClient);
-    const financial = FinancialData.fromSources(holdings, issuerSources, { dividends: dividendRecords, transactions });
-    const portfolioReturn = FinancialEngine.portfolioXirr({ holdings, cashflows,
+    const transactionCoverage = await FinancialData.portfolioEvidence(supabaseClient);
+    const financial = FinancialData.fromSources(holdings, issuerSources, { dividends: dividendRecords, transactions, transactionCoverage });
+    const portfolioReturn = FinancialData.returnMetric({ holdings, cashflows, transactions, dividends: dividendRecords,
       cash: portfolioCashRows.length === 1 ? portfolioCashRows[0].amount : null,
-      asOf: FinancialData.day(), solve: computeXIRR });
+      solve: computeXIRR }, transactionCoverage);
 
     // صفحة الأهداف تعرض وتحفظ فقط: الحيازات الحالية + أسهم user_stocks المخططة.
     // قد يبقى في stock_targets صف قديم بعد بيع سهم وحذفه من user_stocks (مثل 4344)،
@@ -1677,7 +1678,7 @@ async function exportMonthlyReviewMD() {
     const priceHistory = await syncedGet('price_history_v1', null);
     const forecastPlans = await syncedGet('forecast_plans_v1', []);
     const reviewData = {
-      issuerSources, cashForReturn: portfolioCashRows.length === 1 ? portfolioCashRows[0].amount : null,
+      issuerSources, transactionCoverage, cashForReturn: portfolioCashRows.length === 1 ? portfolioCashRows[0].amount : null,
       holdings, transactions, dividendRecords, dividends, cashflows, snapshots, priceHistory,
       valuations, stockTargets, sectorTargets, tasks, reviewLog, retGoal, userStocks,
       forecastPlans: Array.isArray(forecastPlans) ? forecastPlans : [],
@@ -1820,7 +1821,7 @@ async function exportMonthlyReviewMD() {
       if (!byTickerTrades.has(row.ticker)) byTickerTrades.set(row.ticker, []);
       byTickerTrades.get(row.ticker).push(row);
     }
-    const realizedNow = [...byTickerTrades.values()].reduce((sum, rows) => sum + walkWAC(rows).realized, 0);
+    const realizedNow = FinancialEngine.realizedPnl(FinancialEngine.ledger(transactions, FinancialData.day()));
 
     // ════════════════════════════════════════════════════════
     // دليل القراءة (يُكرَّر في كل تقرير عند التجميع)
@@ -2491,7 +2492,7 @@ async function exportMonthlyReviewMD() {
     p(`إجمالي تكلفة الحيازات      : ${SAR(totalCostBasis)} ر.س`);
     p(`إجمالي القيمة السوقية       : ${SAR(totalMktValue)} ر.س`);
     p(`ر/خ غير محقق               : ${(totalUnrealPnL >= 0 ? '+' : '') + SAR(totalUnrealPnL)} ر.س  (${PCT(totalCostBasis > 0 ? totalUnrealPnL / totalCostBasis * 100 : 0)})`);
-    p(`ربح البيع (دون توزيعات) : ${(totalRealPnL >= 0 ? '+' : '') + SAR(totalRealPnL)} ر.س`);
+    p(`ربح البيع (دون توزيعات) · ${totalRealPnL == null ? 'غير مكتمل' : SAR(totalRealPnL) + ' ر.س'}`);
     p(`XIRR (العائد الداخلي السنوي): ${xirrResult != null ? (xirrResult >= 0 ? '+' : '') + xirrResult.toFixed(2) + '%' : 'غير محتسب (بيانات غير كافية)'}`);
     p(`--- الأرباح الموزعة ---`);
     p(`إجمالي الأرباح (كل الأوقات) : ${SAR(totalDivAll)} ر.س`);
@@ -4149,7 +4150,7 @@ async function exportMonthlyReviewMD() {
 
         const pXirr = portfolioReturn.value;
         p('القيمة النهائية تشمل الأسهم والنقد. التدفقات الخارجية هي الإيداعات والسحوبات المسجلة.');
-        p(`XIRR للمحفظة: ${pXirr == null ? 'غير مكتمل' : pXirr.toFixed(2) + '%'}`);
+        p(`XIRR للمحفظة · ${pXirr == null ? 'غير مكتمل' : pXirr.toFixed(2) + '%'} · ${FinancialData.statusLabel[portfolioReturn.status]}`);
         if (pXirr == null) {
           p('⚠️ **غير متوفر:** يحتاج تدفقات موجبة وسالبة بتواريخ صالحة. لا يُقدَّر بديل.');
           noteMissing('XIRR للمحفظة', 'التدفقات غير كافية أو تواريخها غير صالحة.');
@@ -5125,7 +5126,8 @@ async function exportMonthlyReviewMD() {
       row('تكلفة الحيازات', SAR(_totalCost) + ' ر.س', 'ما دفعته فعلاً مقابل ما تملكه الآن');
       row('ربح/خسارة ورقية', (unrealNow >= 0 ? '+' : '') + SAR(unrealNow) + ' ر.س',
           unrealNow >= 0 ? 'مكسب غير محقَّق — لا يصير نقداً إلا بالبيع' : 'خسارة غير محقَّقة — ليست سبب بيع بذاتها (§8)');
-      row('ربح/خسارة البيع المحقَّقة', (realizedNow >= 0 ? '+' : '') + SAR(realizedNow) + ' ر.س', 'فرق البيع دون التوزيعات؛ التوزيعات تظهر في السطر التالي');
+      row('ربح/خسارة البيع المحقَّقة', realizedNow == null ? 'غير مكتمل' : SAR(realizedNow) + ' ر.س',
+        'فرق البيع دون التوزيعات');
       row('إجمالي التوزيعات المستلمة', SAR(_totalDiv) + ' ر.س', 'دخل نقدي فعلي دخل جيبك منذ البداية');
       row('الدخل التوزيعي المتوقع', _fwd.total == null ? 'غير مكتمل' : SAR(_fwd.total) + ' ر.س/سنة', `تغطية ${(100 * financial.metrics.forward.coverage).toFixed(1)}%`);
       row('هدف الدخل الشهري', goalM ? SAR(goalM) + ' ر.س' : 'غير مسجّل',

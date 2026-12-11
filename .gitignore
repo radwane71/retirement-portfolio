@@ -3,3 +3,4 @@ node_modules/
 
 # مخرجات مِحكّ التقارير — تُولَّد محلياً ولا تُرفع
 out*.md
+data/financial-integrity-tests.json

@@ -14,7 +14,8 @@ const approx = (a, b) => assert.ok(Math.abs(a - b) < 1e-5, a + ' expected ' + b)
 const evidence = { ticker: '1010', verification: 'verified', source_url: 'https://www.saudiexchange.sa/fixture',
   observed_on: '2026-12-11', source_updated_at: '2026-12-11T00:00:00Z' };
 const asOf = '2026-12-11';
-const holding = { ticker: '1010', shares: 200, avg_price: 5, current_price: 6, price_updated_at: '2026-12-11T03:00:00Z' };
+const holding = { ticker: '1010', shares: 200, avg_price: 5, current_price: 6, price_as_of: asOf,
+  price_updated_at: '2026-12-11T03:00:00Z' };
 const tx = (type, date, shares, total, price = total / shares) =>
   ({ ticker: '1010', type, date, shares, total, price, commission: 0, vat: 0 });
 const transactions = [tx('buy', '2025-12-11', 100, 1000), tx('grant', '2026-04-15', 100, 0),
@@ -29,6 +30,8 @@ const pending = { ...evidence, kind: 'payment', status: 'announced', dps: 1, ann
 const plan = { ...evidence, kind: 'forward', status: 'estimate', dps: 2, share_basis_on: '2026-11-01',
   period_from: '2026-11-01', period_through: '2027-10-31' };
 const input = { asOf, holdings: [holding], transactions, dividends,
+  transactionCoverage: { verified: true, opening_positions_zero: true, from: '2025-12-01', through: asOf,
+    source_url: 'https://example.invalid/broker-fixture' },
   companyActions: [{ ...evidence, effective_date: '2026-04-15', old_shares: 1, new_shares: 2 }],
   companyDividends: [payment(1, '2025-07-01', '2025-06-01'),
     payment(2, '2026-03-01', '2026-02-25'), payment(1, '2026-10-01', '2026-09-01', 'special'), pending, plan],
@@ -65,7 +68,7 @@ const example = { asOf, solve: solver, holdings: [holding], cash: 100,
   cashflows: [{ type: 'deposit', date: '2025-12-11', amount: 1000 }], transactions, dividends };
 approx(engine.portfolioXirr(example).value, 30); // 365 days, (1200 + 100) / 1000 − 1
 assert.equal(engine.portfolioXirr({ ...example, cash: null }).value, null);
-assert.equal(engine.portfolioXirr({ ...example, holdings: [{ ...holding, price_updated_at: '2026-11-01' }] }).value, null);
+assert.equal(engine.portfolioXirr({ ...example, holdings: [{ ...holding, price_as_of: '2026-11-01' }] }).value, null);
 const cash = engine.reconcile({ ...example, openingCash: 0 }).cash;
 assert.deepEqual({ implied: cash.implied, difference: cash.difference }, { implied: 300, difference: -200 });
 
@@ -82,7 +85,7 @@ assert.equal(fair.gordon(2, .10, .10), null);
 assert.equal(fair.graham(-1, 0, 4.4), null);
 assert.equal(engine.mayAllocate({ sustainability: 'fail', valuation: 'verified' }, { ttmDps: 1 }), false);
 assert.equal(engine.mayAllocate({ sustainability: 'pass', valuation: 'verified' }, { ttmDps: null }), false);
-assert.equal(engine.mayAllocate({ sustainability: 'pass', valuation: 'verified' }, { ttmDps: 0 }), true);
+assert.equal(engine.mayAllocate({ sustainability: 'pass', valuation: 'verified' }, { ttmDps: 0 }), false);
 assert.equal(engine.safetyMargin(100, 80), 20);
 assert.equal(engine.safetyMargin(100, 120), -20);
 assert.equal(engine.safetyMargin(100, null), null);
@@ -91,6 +94,13 @@ approx(ratios.volatility, .2);
 approx(ratios.downside, .1);
 approx(ratios.sharpe, .25);
 approx(ratios.sortino, .8);
+const months = [{ date: '2026-08-31', idx: 100 }, { date: '2026-09-30', idx: 110 },
+  { date: '2026-10-31', idx: 99 }, { date: '2026-11-04', idx: 100 }];
+const monthly = engine.monthlyReturns(months, '2026-11-15');
+approx(monthly[0], .1);
+approx(monthly[1], -.1);
+assert.equal(engine.monthlyReturns([months[0], months[2]], '2026-11-15'), null);
+approx(engine.monthlyRisk(monthly, 0).volatility, Math.sqrt(.24));
 
 (async () => {
   const { stageSql } = await import('../scripts/stage-company-financials.mjs');

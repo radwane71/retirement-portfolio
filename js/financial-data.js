@@ -8,6 +8,8 @@ const FinancialData = (() => {
     personalGrowth: 'نمو الدخل التوزيعي الشخصي (من بداية السنة)',
     xirr: 'XIRR لكامل محفظة الأسهم والنقد',
   };
+  const statusLabel = { calculated: 'محسوب', incomplete: 'غير مكتمل', provisional: 'مؤقت',
+    unreconciled: 'غير مطابق محاسبياً', approved: 'معتمد' };
   const day = () => new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
@@ -36,7 +38,7 @@ const FinancialData = (() => {
   }
   async function issuer(client) {
     return issuerLoad ??= Promise.all(issuerTables.map(async t => [t, await read(client, t)]))
-      .then(Object.fromEntries);
+      .then(Object.fromEntries).finally(() => { issuerLoad = null; });
   }
   async function portfolioTable(client, table, { includeArchived = false } = {}) {
     try {
@@ -51,12 +53,14 @@ const FinancialData = (() => {
   function view(result) {
     const esc = v => String(v ?? '—').replace(/[&<>"']/g, c =>
       ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const rows = Object.entries(result.metrics).flatMap(([key, m]) => key === 'dpsGrowth'
-      ? Object.entries(m).map(([y, v]) => [`نمو توزيع السهم (${y} سنة)`, v, '%'])
+    const rows = Object.entries(result.metrics).flatMap(([key, m]) => ['dpsGrowth', 'fixedHoldingsGrowth'].includes(key)
+      ? Object.entries(m).map(([y, v]) => [key === 'dpsGrowth'
+        ? `متوسط نمو DPS المرجّح بالقيمة الحالية (${y} سنة)`
+        : `نمو دخل التوزيعات لحيازات ثابتة (${y} سنة)`, v, '%'])
       : [[names[key], m, ['received', 'announced', 'ttm', 'forward'].includes(key) ? ' ر.س' : '%']]);
-    return '<table><thead><tr><th>المؤشر</th><th>القيمة</th><th>التغطية</th><th>المصدر</th><th>الفترة</th></tr></thead><tbody>' +
+    return '<table><thead><tr><th>المؤشر</th><th>القيمة</th><th>الحالة</th><th>التغطية</th><th>المصدر</th><th>الفترة</th></tr></thead><tbody>' +
       rows.map(([label, m, unit]) => '<tr>' + [label, m.value == null ? 'غير مكتمل' : m.value.toFixed(2) + unit,
-        (100 * m.coverage).toFixed(1) + '%', m.source, `${m.from || '—'} → ${m.through || '—'}`]
+        statusLabel[m.status] || 'غير مكتمل', (100 * m.coverage).toFixed(1) + '%', m.source, `${m.from || '—'} → ${m.through || '—'}`]
         .map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
   }
   function forwardView(result) {
@@ -66,13 +70,33 @@ const FinancialData = (() => {
         freq: 1, freqLabel: 'تقدير سنوي موثق',
       })) };
   }
-  function decisionInputs(holdings, sources) {
+  async function portfolioEvidence(client) {
+    const response = await portfolioTable(client, 'portfolio_audit_evidence');
+    return response.data?.length === 1 ? response.data[0] : null;
+  }
+  function returnMetric(input, proof) {
+    const asOf = input.asOf || day();
+    const verified = proof?.verified === true && proof.source_url && proof.through >= asOf &&
+      proof.opening_positions_zero === true && (input.transactions || []).every(t => t.is_archived || t.date >= proof.from) &&
+      (input.cashflows || []).every(t => t.is_archived || t.date >= proof.from);
+    const accounting = FinancialEngine.reconcile({ ...input, asOf, openingCash: verified ? proof.opening_cash : null });
+    const result = FinancialEngine.portfolioXirr({ ...input, asOf, accounting, brokerVerified: !!verified });
+    const alternative = accounting.cash.implied != null && accounting.cash.difference != null &&
+      Math.abs(accounting.cash.difference) > 0.01
+      ? FinancialEngine.portfolioXirr({ ...input, asOf, cash: accounting.cash.implied }) : null;
+    return { ...result, accounting, cashSensitivity: alternative ? { impliedCash: accounting.cash.implied,
+      alternativeXirr: alternative.value, effect: result.value == null || alternative.value == null
+        ? null : alternative.value - result.value } : null };
+  }
+  function decisionInputs(holdings, sources, decisions = {}) {
     const rows = fromSources(holdings, sources).rows;
     const entries = rows.map(row => {
       const review = FinancialEngine.companyReview(sources?.company_financial_reviews?.rows, row.ticker, day());
-      return [row.ticker, { review, row, allowed: FinancialEngine.mayAllocate(review, row) }];
+      const context = { ...decisions[row.ticker], asOf: day() };
+      return [row.ticker, { review, row, allowed: FinancialEngine.mayAllocate(review, row, context) }];
     });
     return Object.fromEntries(entries);
   }
-  return { day, names, read, issuer, portfolioTable, fromSources, view, forwardView, decisionInputs };
+  return { day, names, statusLabel, read, issuer, portfolioTable, portfolioEvidence, fromSources, view,
+    forwardView, decisionInputs, returnMetric };
 })();

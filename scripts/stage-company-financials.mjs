@@ -2,11 +2,12 @@ import fs from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 const keys = {
-  company_dividends: ['ticker', 'event_key', 'kind', 'status', 'distribution_type', 'dps', 'announced_on',
+  company_dividends: ['ticker', 'event_key', 'official_announcement_id', 'kind', 'status', 'distribution_type', 'dps', 'announced_on',
     'eligible_on', 'ex_on', 'paid_on', 'share_basis_on', 'period_from', 'period_through'],
   company_actions: ['ticker', 'event_key', 'action_type', 'effective_date', 'old_shares', 'new_shares'],
   company_financial_coverage: ['ticker', 'kind', 'period_from', 'period_through'],
-  company_financial_reviews: ['ticker', 'period_from', 'period_through', 'valid_until', 'sustainability', 'valuation'],
+  company_financial_reviews: ['ticker', 'period_from', 'period_through', 'valid_until', 'sustainability', 'valuation',
+    'valuation_id', 'valuation_date', 'valuation_inputs'],
 };
 const evidence = ['source_url', 'observed_on', 'source_updated_at'];
 const allowedSource = v => {
@@ -32,8 +33,11 @@ export function stageSql(input, { automated = false } = {}) {
       if (automated && row.kind === 'forward') throw Error('Forward policies require review');
       if (Object.keys(row).some(k => !columns.includes(k))) throw Error('Unexpected field in ' + table);
       const values = columns.map(key => {
-        const value = row[key] ?? null;
-        if (value === null && !['eligible_on', 'ex_on', 'paid_on'].includes(key))
+        const value = row[key] ?? (key === 'official_announcement_id' && row.kind === 'payment'
+          ? new URL(row.source_url).searchParams.get('anId') : null);
+        const optional = ['eligible_on', 'ex_on', 'paid_on', 'valuation_id', 'valuation_date', 'valuation_inputs'];
+        if (row.kind === 'forward') optional.push('official_announcement_id');
+        if (value === null && !optional.includes(key))
           throw Error('Missing field ' + key);
         if (value !== null && !['string', 'number'].includes(typeof value)) throw Error('Invalid ' + key);
         return literal(value);

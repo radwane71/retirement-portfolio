@@ -3,7 +3,7 @@
   const user = await requireAuth();
   if (!user) return;
   const get = id => document.getElementById('integrity-' + id);
-  const keys = ['holdings', 'transactions', 'dividends', 'cashflow_entries', 'portfolio_cash'];
+  const keys = ['holdings', 'transactions', 'dividends', 'cashflow_entries', 'portfolio_cash', 'portfolio_audit_evidence'];
   const amount = value => value == null ? 'غير متاح' : Number(value).toFixed(2);
   function table(id, headings, rows) {
     const element = document.createElement('table');
@@ -30,30 +30,38 @@
     const cash = data.portfolio_cash?.length === 1 ? data.portfolio_cash[0].amount : null;
     const input = { holdings: data.holdings, transactions: data.transactions, dividends: data.dividends,
       cashflows: data.cashflow_entries, cash, asOf: FinancialData.day(), solve: computeXIRR };
-    const result = FinancialData.fromSources(data.holdings, issuer, input);
-    const xirr = FinancialEngine.portfolioXirr(input);
-    const check = FinancialEngine.reconcile(input);
+    const proof = data.portfolio_audit_evidence?.length === 1 ? data.portfolio_audit_evidence[0] : null;
+    const result = FinancialData.fromSources(data.holdings, issuer, { ...input, transactionCoverage: proof });
+    const xirr = FinancialData.returnMetric(input, proof);
+    const check = xirr.accounting;
     get('metrics').innerHTML = FinancialData.view({ metrics: { ...result.metrics, xirr } });
     const decisions = FinancialData.decisionInputs(data.holdings, issuer);
-    table('companies', ['الرمز', 'دخل TTM', 'دخل Forward', 'المعلنة المستحقة', 'الاستدامة', 'القيمة العادلة'], result.rows.map(r => {
+    table('companies', ['الرمز', 'دخل TTM', 'دخل Forward', 'تاريخ سعر السوق', 'الاستدامة', 'القيمة العادلة'], result.rows.map(r => {
       const review = decisions[r.ticker]?.review;
       const label = { incomplete: 'غير مكتمل', pass: 'اجتاز', watch: 'مراقبة', fail: 'لم يجتز', verified: 'موثق' };
-      return [r.ticker, amount(r.ttm), amount(r.forward), amount(r.announced),
+      return [r.ticker, amount(r.ttm), amount(r.forward), r.price.marketDay || 'غير موثق',
         label[review?.sustainability], label[review?.valuation]];
     }));
-    table('announced', ['الرمز', 'التوزيع للسهم', 'الإعلان', 'الأحقية', 'دون أحقية', 'الدفع', 'المصدر'],
-      result.rows.flatMap(r => r.announcedEvents.map(d => [r.ticker, amount(d.dps), d.announced_on,
-        d.eligible_on, d.ex_on, d.paid_on, d.source_url])));
+    const entitlementRows = [
+      ...result.entitlements.receivables.map(d => [d, 'مستحق مثبت']),
+      ...result.entitlements.future.map(d => [d, 'أحقية مستقبلية']),
+      ...result.entitlements.unresolved.map(d => [d, 'أحقية غير مكتملة']),
+    ];
+    table('announced', ['الرمز', 'الحالة', 'التوزيع للسهم', 'أحقية المستثمر', 'الدفع', 'المصدر'],
+      entitlementRows.map(([d, state]) => [d.ticker, state, amount(d.dps), amount(d.amount), d.paid_on, d.source_url]));
     get('cash').textContent = 'النقد المسجل ' + amount(check.cash.recorded) +
-      ' · النقد المستنتج بافتراض رصيد افتتاحي صفر ' + amount(check.cash.implied) +
-      ' · الفرق ' + amount(check.cash.difference) + ' · المطابقة مع الوسيط معلقة';
+      (check.cash.assumedZeroOpening ? ' · النقد المستنتج بافتراض رصيد افتتاحي صفر ' : ' · النقد المستنتج ') +
+      amount(check.cash.implied) + ' · الفرق ' + amount(check.cash.difference) +
+      (xirr.cashSensitivity ? ' · XIRR بالنقد المستنتج ' + amount(xirr.cashSensitivity.alternativeXirr) + '%' : '') +
+      (xirr.npvResidual != null ? ' · متبقي NPV ' + amount(xirr.npvResidual) : '');
     const holdingDiffs = check.holdingDiffs;
     if (holdingDiffs?.length) table('holdings', ['الرمز', 'فرق الأسهم', 'فرق التكلفة'], holdingDiffs.map(r =>
       [r.ticker, r.shares, amount(r.cost)]));
     else get('holdings').textContent = holdingDiffs ? 'الحيازات مطابقة لدفتر التطبيق' : 'مطابقة الحيازات غير متاحة';
     const transactions = check.transactionMismatches;
     get('transactions-status').textContent = transactions ? transactions.length + ' اختلافاً · ' +
-      check.oversells.length + ' عملية بيع تتجاوز الرصيد المعاد بناؤه' : 'الفحص غير متاح';
+      check.oversells.length + ' عملية بيع تتجاوز الرصيد · ' + check.orderAmbiguities.length +
+      ' مجموعة معاملات بلا ترتيب تنفيذ مثبت' : 'الفحص غير متاح';
     if (transactions) table('transactions', ['التاريخ', 'الرمز', 'النوع', 'الإجمالي المسجل', 'الإجمالي حسب الحقول', 'الفرق'],
       transactions.map(r => [r.date, r.ticker, r.type, amount(r.total), amount(r.expected), amount(r.difference)]));
     table('sources', ['المصدر', 'الصفوف', 'آخر تحديث في السجل', 'الحالة'], Object.entries({ ...personal, ...issuer })
@@ -67,7 +75,16 @@
       const testResponse = await fetch('data/financial-integrity-tests.json', { cache: 'no-store' });
       if (!testResponse.ok) throw Error();
       const tests = await testResponse.json();
-      get('tests').textContent = `${tests.date} · ${tests.passed} ناجح · ${tests.failed} فاشل · ${tests.scope}`;
+      if (!/^[0-9a-f]{40}$/.test(tests.commit) || !tests.assets?.length || !globalThis.crypto?.subtle) throw Error();
+      for (const asset of tests.assets) {
+        if (!/^(?:js\/financial-(?:data|engine|integrity)\.js|financial-integrity\.html)$/.test(asset.path)) throw Error();
+        const response = await fetch(asset.path, { cache: 'no-store' });
+        if (!response.ok) throw Error();
+        const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await response.arrayBuffer())))
+          .map(n => n.toString(16).padStart(2, '0')).join('');
+        if (hash !== asset.sha256) throw Error();
+      }
+      get('tests').textContent = `${tests.commit.slice(0, 12)} · ${tests.date} · ${tests.passed} ناجح · ${tests.failed} فاشل`;
     } catch {
       get('tests').textContent = 'نتائج الاختبارات غير مرفقة بهذا الإصدار';
     }

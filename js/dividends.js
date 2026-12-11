@@ -86,6 +86,7 @@ function onDivTickerInput() {
 }
 
 let dividendIssuerSources = {};
+let dividendTransactionCoverage = null;
 async function loadData() {
   const [rDiv, rTx, rH] = await Promise.all([
     FinancialData.portfolioTable(supabaseClient, 'dividends').then(r => ({
@@ -96,6 +97,7 @@ async function loadData() {
   ]);
   if (rDiv.error) { showToast('خطأ في تحميل الأرباح', 'error'); return; }
   dividendIssuerSources = await FinancialData.issuer(supabaseClient);
+  dividendTransactionCoverage = await FinancialData.portfolioEvidence(supabaseClient);
   const allTx  = rTx.data || [];
   dividends    = rDiv.data || [];
   holdings     = rH.data  || [];
@@ -227,7 +229,8 @@ function _divPeriodKey(d) {
 // منطق «الوسيط المحصّن مع استثناء النامي» لم يعد مطلوباً: المجموع يلتقط النمو بنفسه.
 
 function dividendFinancialMetrics() {
-  return FinancialData.fromSources(holdings, dividendIssuerSources, { dividends, transactions: [...txBuyRows, ...txSellRows] });
+  return FinancialData.fromSources(holdings, dividendIssuerSources, { dividends, transactions: [...txBuyRows, ...txSellRows],
+    transactionCoverage: dividendTransactionCoverage });
 }
 
 function _projectedAnnualIncome() {
@@ -1674,6 +1677,7 @@ function toggleArchivedSection() {
 if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
   window.buildDividendReview = data => {
     dividendIssuerSources = data.issuerSources;
+    dividendTransactionCoverage = data.transactionCoverage;
     dividends = data.dividendRecords;
     holdings = data.holdings;
     txBuyRows = data.transactions.filter(t => t.type === 'buy' || t.type === 'grant');

@@ -394,7 +394,7 @@ Deno.serve(async (req) => {
 
     // ── جلب الأسعار ──────────────────────────────────────────────
     // AUDIT-FIX: crumb قد يحمل محارف خاصة تكسر الـ URL — يُرمَّز دائماً
-    const yahooUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${symbols}&fields=regularMarketPrice${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
+    const yahooUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${symbols}&fields=regularMarketPrice,regularMarketTime${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
     const yRes = await fetch(yahooUrl, {
       headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) }
     })
@@ -418,6 +418,7 @@ Deno.serve(async (req) => {
 
     // ── تحديث الأسعار — parallel PATCHes instead of sequential ──
     const prices: Record<string, number> = {}
+    const marketDates: Record<string, string | null> = {}
     const nowISO = new Date().toISOString()
 
     for (const q of quotes) {
@@ -426,6 +427,9 @@ Deno.serve(async (req) => {
       // M-11: reject missing, zero, negative, or implausibly large prices (data errors / pending splits)
       if (!ticker || price == null || price <= 0 || price > 1_000_000) continue
       prices[ticker] = price
+      const marketTime = typeof q.regularMarketTime === 'number' ? q.regularMarketTime * 1000 : NaN
+      marketDates[ticker] = Number.isFinite(marketTime) && marketTime > 0 && marketTime <= Date.now()
+        ? new Date(marketTime + 3 * 3600000).toISOString().slice(0, 10) : null
     }
 
     // Fire all PATCHes in parallel — reduces latency from O(N×RTT) to O(1×RTT)
@@ -443,7 +447,7 @@ Deno.serve(async (req) => {
               Authorization: `Bearer ${SERVICE_KEY}`, apikey: SERVICE_KEY,
               'Content-Type': 'application/json', Prefer: 'return=minimal'
             },
-            body: JSON.stringify({ current_price: price, price_updated_at: nowISO })
+            body: JSON.stringify({ current_price: price, price_updated_at: nowISO, price_as_of: marketDates[ticker] })
           }
         )
       )
@@ -455,7 +459,7 @@ Deno.serve(async (req) => {
 
     console.log('updated:', updated, 'failed:', failedTickers.length)
     return new Response(JSON.stringify({
-      updated, total: quotes.length, prices, failed: failedTickers,
+      updated, total: quotes.length, prices, marketDates, failed: failedTickers,
       // إضافات اختيارية: المفتاح لا يظهر إطلاقاً ما لم يُطلب صراحةً
       ...(tasiPromise ? { tasi: await tasiPromise } : {}),
       ...(fundPromise ? { fundamentals: await fundPromise } : {}),

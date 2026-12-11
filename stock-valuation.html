@@ -453,6 +453,7 @@
             <p class="hint">نسبة التوزيع إلى الخسارة = هذا ÷ الخسارة السنوية. فوق 1 يعني أنها توزّع من رأس المال.</p></div>
         </div>
         <div class="ig"><label>السعر الحالي للسهم <span class="unit-tag">ر.س/سهم</span> <button class="help-icon" onclick="showHelp('currentPrice')">ℹ️</button></label><input type="number" id="currentPrice" value="50.0" step="0.1" min="0"></div>
+        <div class="ig"><label for="currentPriceAsOf">تاريخ السعر في السوق</label><input type="date" id="currentPriceAsOf"></div>
         <div class="ig"><label>بيتا Beta <span class="unit-tag">معامل</span> <button class="help-icon" onclick="showHelp('betaMain')">ℹ️</button></label><input type="number" id="betaMain" value="" step="0.05" min="0" placeholder="مثال: 0.85" oninput="runFieldChecks()"><p class="hint">حقل بيتا <strong>الوحيد</strong> في الصفحة: يُسجَّل مع كل عملية، ويغذّي CAPM (تكلفة حقوق الملكية Ke) وحساب WACC التلقائي. مصدر موصى به: TradingView أو StockAnalysis مقابل تاسي. <strong>GuruFocus يرجّع 0.0 للأسهم السعودية و Yahoo يقيس على مؤشر أمريكي — كلاهما غير صالح.</strong></p></div>
       </div>
 
@@ -1251,8 +1252,9 @@
       return { mos, why };
     }
 
-    function marginPair(price, comp) {
-      if (!(price > 0) || !comp) return { text: '', dual: '' };
+    function marginPair(price, comp, marketDate, asOf) {
+      if (!comp || FinancialEngine.quote({ current_price: price, price_as_of: marketDate }, asOf).value == null)
+        return { text: 'هامش الأمان غير مكتمل · يلزم تاريخ سعر سوقي حديث', dual: '' };
       const pc = FinancialEngine.safetyMargin(comp.min, price);
       const pa = FinancialEngine.safetyMargin(comp.headline, price);
       const fmt = m => `${m > 0 ? '+' : ''}${m.toFixed(1)}%`;
@@ -1713,7 +1715,8 @@
         _lastCtx = relCtxFromInputs(captureInputs());
         buildModelsTable(values, avgNames);
         const priceNow = parseFloat(document.getElementById('currentPrice').value) || 0;
-        const mp = marginPair(priceNow, comp);
+        const mp = marginPair(priceNow, comp, document.getElementById('currentPriceAsOf').value,
+          new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10));
         const dualEl = document.getElementById('marginDualLine');
         // سعر الشراء المنضبط — يُضاف تحت هامش الأمان الوصفي
         let mosHtml = '';
@@ -2393,7 +2396,8 @@
         }));
         const comp = composeFair({ values, avgNames, anchorModel, extraParts });
         if (!comp) return null;
-        const mp = marginPair(currentPrice, comp);
+        const mp = marginPair(currentPrice, comp, inp.currentPriceAsOf,
+          new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10));
         const failed = !!(gate && gate.failed);
         return {
           fairValueRange: comp.rangeText,
@@ -3291,6 +3295,7 @@
         annualDivCost:    document.getElementById('annualDivCost')?.value ?? '',
         bondYield:       document.getElementById('bondYield').value,
         currentPrice:    document.getElementById('currentPrice').value,
+        currentPriceAsOf: document.getElementById('currentPriceAsOf').value,
         fairPb:          document.getElementById('fairPb').value,
         scenario:        document.getElementById('scenario').value,
         debtRatio:       document.getElementById('debtRatio').value,
@@ -3445,6 +3450,7 @@
       setVal('annualDivCost',    inp.annualDivCost);
       setVal('bondYield',      inp.bondYield);
       setVal('currentPrice',   inp.currentPrice);
+      setVal('currentPriceAsOf', inp.currentPriceAsOf || '');
       setVal('fairPb',         inp.fairPb);
       setVal('scenario',       inp.scenario);
       setVal('debtRatio',      inp.debtRatio);
