@@ -130,7 +130,7 @@ if (typeof ctx.computeStats === 'function') {
     S.investRate != null && S.investRate > 0 && S.investRate < 100,
     String(S.investRate));
 } else {
-  const src = fs.readFileSync(ROOT + 'js/salary.js', 'utf8');
+  const src = fs.readFileSync(ROOT + 'js/salary.js', 'utf8').replace(/\r\n/g, '\n');
   t('كل حساب يمرّ بـ getFiltered', /function getFiltered\(\) \{\n  return getFilteredAll\(\)\.filter\(e => !isPlanned\(e\)\);/.test(src));
 }
 
