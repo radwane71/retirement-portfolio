@@ -389,9 +389,7 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
 {
   const p = fs.readFileSync(ROOT + 'js/performance.js', 'utf8');
 
-  t('XIRR يستبعد السهم بلا سعر من طرفَي المعادلة',
-    /const _inXirr   = \(tk\) =>/.test(p) && /if \(!t\.date \|\| !_inXirr\(t\.ticker\)\) return;/.test(p),
-    'كان يدخل ثمنُه ولا تدخل قيمتُه: محفظة عائدها صفر تُقرأ −49.96%');
+  t('XIRR للمحفظة يستخدم التدفقات الخارجية', /cashflows: externalSource.rows/.test(p) && /FinancialEngine\.portfolioXirr/.test(p));
   t('والمستبعَد يُعلَن بالاسم', /خارج XIRR:/.test(p) && /xirrExcluded/.test(p));
   t('الادّعاء «XIRR لا يحتاج أسعاراً» أُزيل', !/لا يحتاج أسعاراً/.test(p));
 
@@ -545,7 +543,7 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
     MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; } };
   c.window = c; c.globalThis = c; c.self = c; vm.createContext(c);
   ['js/utils.js', 'js/constitution.js', 'js/constitution-data.js',
-   'js/tadawul-data.js', 'js/dividends.js']
+   'js/tadawul-data.js', 'js/financial-engine.js', 'js/financial-data.js', 'js/dividends.js']
     .forEach(f => vm.runInContext(fs.readFileSync(ROOT + f, 'utf8'), c, { filename: f }));
 
   // 1,000 سهم · 1,400 ر.س في 2024 و2025 · منحة 333 سهماً · ثم 1,400 ر.س
@@ -594,8 +592,7 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
   const taleem = byId('div-quality-body')._html;
   t('النافذة غير المكتملة لا تصدر حكم تراجع', taleem.includes('غير كافٍ للحكم') && !taleem.includes('انخفاض مسجّل للسهم'));
   vm.runInContext("holdings = [{ ticker:'4333', shares:100, name:'تعليم ريت' }]", c);
-  const projection = c._projectedAnnualIncome().breakdown.find(row => row.ticker === '4333');
-  t('الدخل المتوقع يتجاهل الدفعة المستقبلية حتى عند تحديد آخر دفعة', projection?.lastDivAmt === 129.78);
+  t('الدفعات الشخصية لا تصبح توقعاً للشركة', c._projectedAnnualIncome().total === null);
   vm.runInContext('txBuyRows = []; _invalidateSharesCache()', c);
   t('الدخل المتوقع لا يستنتج توزيع السهم من عدد الأسهم الحالي', c._projectedAnnualIncome().breakdown.length === 0);
   t('السجل غير المكتمل لا يساوي درجة صفر', /بانتظار نافذة مكتملة/.test(taleem) && !/width:null%/.test(taleem));
@@ -611,7 +608,7 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
   t('وجدول لكل سهم على المقام نفسه', /\(_beg \+ _end\) \/ 2 : _end/.test(div),
     'كان يقسم على 31 ديسمبر بينما الجدول السنوي على أول يناير');
   t('Forward YOC بمقام واحد', /const fwdNetCap = _currentCostBasis\(\);/.test(div));
-  t('إجمالي الأرباح يستبعد غير المصروف', /const _paidDiv = dividends\.map/.test(div));
+  t('إجمالي الأرباح يُقرأ من المحرك المشترك', /FinancialData\.view\(dividendFinancialMetrics\(\)\)/.test(div));
   t('الجدول الشهري يبوّب بالتاريخ كالرسم', /_divPeriodKey\(x\) === _key/.test(div));
   t('النمو بين نافذتين غير متجاورتين مُسنوى',
     /Math\.pow\(fullWins\[0\]\.sum \/ fullWins\[1\]\.sum, 1 \/ _yoyPer\)/.test(div),
@@ -619,10 +616,7 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
   t('تغطية FCF بمناطق م.42-أ الأربع', /const _covZone = \(v\) =>/.test(div));
   t('والسالبة تُعرض صفراً لا مضاعفاً سالباً', /التغطية صفر لا رقماً سالباً/.test(div));
   t('الكود الميت محذوف', !/function _dpsTrendAware/.test(div));
-  t('نصوص Forward تطابق ما يُحسب',
-    (div.match(/مجموع التوزيع للسهم خلال آخر 12 شهراً/g) || []).length >= 4
-    && !/× عدد مرات التوزيع سنوياً/.test(div),
-    'سبعة نصوص كانت تصف «آخر دفعة × الدورية» والكود يحسب مجموع TTM');
+  t('الدخل Forward يُقرأ من المحرك المشترك', /FinancialData\.forwardView\(dividendFinancialMetrics\(\)\)/.test(div));
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -666,9 +660,8 @@ const near = (a, b, eps) => a != null && Math.abs(a - b) < (eps == null ? 1e-6 :
     /function _tasiLossShareTxt\(\)/.test(f) && !/30% من سنوات تاسي كانت خسارة/.test(f),
     'النصّ كان يقول 30% و−57% والمصفوفة تقول 35% و−55.2%');
 
-  t('عائد التوزيع المقصوص يُعلَن',
-    /const divYieldClamped = annDivYield > 0\.15/.test(f) && /راجِعه/.test(f),
-    'كان يُقصّ عند 15% بصمت ويُعرض بشارة خضراء «✓ متحقَّق منه»');
+  t('عائد التوزيع لا يُقصّ ويُعلّم عند ارتفاعه',
+    /const safeDivYield = annDivYield/.test(f) && /const divYieldSuspect = annDivYield > 0\.09/.test(f));
 
   t('نصّ السحب لا يجمع الوصفين المتناقضين',
     /مبلغاً اسمياً ثابتاً عند \$\{r\.retireCalYear\}/.test(f),

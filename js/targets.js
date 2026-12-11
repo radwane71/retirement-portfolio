@@ -351,8 +351,9 @@ function renderReviewState(kind) {
   if (noteEl) noteEl.innerHTML = parts.join(' · ');
 }
 
+let targetDecisionData = null;
 async function loadAll() {
-  const [usRes, hRes, stRes, secRes, taskRes, engRes] = await Promise.all([
+  const [usRes, hRes, stRes, secRes, taskRes, engRes, issuerSources] = await Promise.all([
     supabaseClient.from('user_stocks').select('*').order('ticker'),
     supabaseClient.from('holdings').select('*'),
     supabaseClient.from('stock_targets').select('*'),
@@ -363,6 +364,7 @@ async function loadAll() {
       .order('updated_at', { ascending: false }).order('created_at', { ascending: false }),
     // أعلام «قيادي» — نفس مصدر محرّك القرار؛ تُستخدم لعرض السقف الصحيح (7% أو 12%)
     loadUserSetting('decision_engine_v1').catch(() => ({})),
+    FinancialData.issuer(supabaseClient),
   ]);
 
   // ══════════════════════════════════════════════════════════════════
@@ -382,6 +384,10 @@ async function loadAll() {
   }
 
   userStocks = usRes.data || [];
+  targetDecisionData = FinancialData.decisionInputs([
+    ...(hRes.data || []), ...userStocks.filter(s => !(hRes.data || []).some(h => h.ticker === s.ticker))
+      .map(s => ({ ...s, shares: 1 })),
+  ], issuerSources);
   holdings   = hRes.data || [];
   engineCfg  = (engRes && typeof engRes === 'object') ? engRes : {};
 
@@ -1508,6 +1514,7 @@ function _staleValBadge(ts) {
 }
 
 function tgSustainFailed(ticker) {
+  if (targetDecisionData && !targetDecisionData[ticker]?.allowed) return true;
   const cfg = engineCfg[ticker] || {};
   const coverage = cfg.divCoverage || ({ yes: 'covered', no: 'weak' })[cfg.divCovered];
   const fundamentals = cfg.fundamentals || ({ yes: 'healthy', no: 'soft' })[cfg.fundHealthy];
@@ -1563,7 +1570,7 @@ function maintenancePositions() {
     let blockReason = '';
     if (isBanned(ticker) || isNoAccumulate(ticker)) blockReason = 'السهم مستبعد من الشراء';
     else if (isZeroTarget(ticker) || taskMap[ticker] === 'liquidation' || tgDeferredExits[ticker]) blockReason = 'السهم ضمن خطة الخروج';
-    else if (tgSustainFailed(ticker)) blockReason = 'لم يجتز بوابة الاستدامة';
+    else if (tgSustainFailed(ticker)) blockReason = 'الاستدامة غير مكتملة أو لم تجتز المراجعة';
     else if (tgPriorityOf(ticker, 0, +h.current_price).blockedByZone) blockReason = 'السعر في منطقة تخفيف أو تصفية';
     return { ...h, ticker, weight, blockReason };
   });
@@ -1824,7 +1831,7 @@ function runRebalancing(review = null) {
     + (overCapList.length ? ` · <b>${overCapList.length} سهماً هدفه فوق سقف فئته</b> (تجاوز ساري — م.31)` : '')
     + (zoneBlocked.length ? ` · <b>${zoneBlocked.length} سهماً في منطقة 🟡/🔴</b> (${zoneBlocked.map(c => esc(c.ticker)).join('، ')}) — ممنوع توجيه سيولة إليه (م.55/4)` : '')
     + (deferBlocked.length ? ` · <b>${deferBlocked.length} سهماً في قائمة الخروج المؤجل</b> (${deferBlocked.map(c => esc(c.ticker)).join('، ')}) — لا يُضخّ في سهم تنتظر خروجه (م.53/4)` : '')
-    + (sustainBlocked.length ? ` · <b>${sustainBlocked.length} سهماً فشل بوابة الاستدامة</b> (${sustainBlocked.map(c => esc(c.ticker)).join('، ')}) — ممنوع توجيه سيولة إليه (م.53/1 و55/1)` : '')
+    + (sustainBlocked.length ? ` · <b>${sustainBlocked.length} سهماً بياناته غير مكتملة أو لم يجتز بوابة الاستدامة</b> (${sustainBlocked.map(c => esc(c.ticker)).join('، ')})` : '')
     + (() => {
         // م.12 و55 — يُعلَن الاستبعاد ولا يختفي السهم بصمت (م.20 في الروح)
         const b = [...holdings, ...userStocks].map(x => x.ticker)
@@ -2272,6 +2279,9 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
   window.buildTargetsReview = data => {
     userStocks = data.userStocks;
     holdings = data.holdings;
+    targetDecisionData = data.issuerSources ? FinancialData.decisionInputs([
+      ...holdings, ...userStocks.filter(s => !holdings.some(h => h.ticker === s.ticker)).map(s => ({ ...s, shares: 1 })),
+    ], data.issuerSources) : null;
     engineCfg = data.config;
     totalValue = holdings.reduce((sum, h) => sum + (+h.shares * +h.current_price), 0);
     stockTargets = Object.fromEntries(data.stockTargets.map(t => [t.ticker, +t.target_pct]));

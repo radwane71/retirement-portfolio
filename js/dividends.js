@@ -18,7 +18,7 @@ if (!/(?:^|\/)settings\.html$/.test(location.pathname)) window.CARD_INFO = {
       <div class="info-math">
         • <strong>TTM (آخر 12 شهراً):</strong> مجموع ما استلمته فعلاً خلال آخر سنة — دخل حقيقي بلا تقدير.<br>
         • <strong>YOC الفعلي:</strong> = أرباح آخر 12 شهر ÷ تكلفة شرائك للأسهم. يقيس عائد التوزيعات على رأس مالك الأصلي.<br>
-        • <strong>العائد المتوقع (Forward):</strong> = لكل سهم مجموع التوزيع للسهم خلال آخر 12 شهراً × أسهمك الحالية. تقدير لما ستستلمه في السنة القادمة.<br>
+        • <strong>العائد المتوقع (Forward):</strong> مجموع تقدير DPS السنوي الموثق لكل شركة × أسهمك الحالية.<br>
         • <strong>العائد السوقي:</strong> = الدخل المتوقع ÷ القيمة السوقية الحالية — ما يدفعه السوق اليوم مقابل توزيعاتك.
       </div>
       <div class="info-formula">لماذا يختلف YOC عن العائد السوقي؟ لأن YOC يقسم على ما <strong>دفعته</strong> أنت، والسوقي يقسم على <strong>قيمة السهم اليوم</strong>. ارتفاع YOC عن السوقي = اشتريت بسعر جيد.</div>
@@ -85,13 +85,17 @@ function onDivTickerInput() {
   document.getElementById('d-name').value = name || '';
 }
 
+let dividendIssuerSources = {};
 async function loadData() {
   const [rDiv, rTx, rH] = await Promise.all([
-    supabaseClient.from('dividends').select('*').eq('is_archived', false).order('date', { ascending: false }),
-    supabaseClient.from('transactions').select('date, ticker, name, total, type, shares, price').eq('is_archived', false),
-    supabaseClient.from('holdings').select('ticker, name, shares, avg_price, current_price'),
+    FinancialData.portfolioTable(supabaseClient, 'dividends').then(r => ({
+      ...r, data: r.data?.sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))),
+    })),
+    FinancialData.portfolioTable(supabaseClient, 'transactions'),
+    FinancialData.portfolioTable(supabaseClient, 'holdings'),
   ]);
   if (rDiv.error) { showToast('خطأ في تحميل الأرباح', 'error'); return; }
+  dividendIssuerSources = await FinancialData.issuer(supabaseClient);
   const allTx  = rTx.data || [];
   dividends    = rDiv.data || [];
   holdings     = rH.data  || [];
@@ -113,7 +117,7 @@ function renderAll() {
   renderSummaries(maps, fwd);
   renderTable();
   renderIncomeChart();
-  renderDividendQuality();
+  renderVerifiedDividendGrowth();
   renderTadawulDividends();
 }
 
@@ -222,253 +226,30 @@ function _divPeriodKey(d) {
 // بعد انتقال الدخل المتوقّع إلى مجموع DPS آخر 12 شهراً (قرار المالك 2026-08).
 // منطق «الوسيط المحصّن مع استثناء النامي» لم يعد مطلوباً: المجموع يلتقط النمو بنفسه.
 
+function dividendFinancialMetrics() {
+  return FinancialData.fromSources(holdings, dividendIssuerSources, { dividends, transactions: [...txBuyRows, ...txSellRows] });
+}
+
 function _projectedAnnualIncome() {
-  const breakdown = [];
-  let total = 0;
-
-  const paid = _paidDividendRows();
-  const heldTickers = new Set(holdings.map(h => h.ticker));
-  heldTickers.forEach(ticker => {
-    const holding = holdings.find(h => h.ticker === ticker);
-    if (!holding || +holding.shares <= 0) return;
-
-    // نقبل السجلات سواء كان date موجوداً أم لا (نبني التاريخ من year+month)
-    const tickerDivs = paid
-      .filter(d => d.ticker === ticker)
-      .sort((a, b) => _divSortDate(a).localeCompare(_divSortDate(b)));
-
-    if (!tickerDivs.length) return;
-
-    // الدورية أولاً (وسيط الفجوات الزمنية) — نحتاجها لاختيار آخر freq دفعات
-    // AUDIT-FIX: use median inter-dividend gap (matches dashboard.js) — robust to skipped payments
-    // AUDIT-FIX 2026-08-22: التعريف الموحَّد في utils.js — بحارس يمنع قلب موزّع
-    // سنوي إلى «شهري» بسبب تسجيلين متقاربين (انظر شرح inferDividendFrequency).
-    const freq = inferDividendFrequency(tickerDivs.map(_divSortDate));
-    const freqLabel = freq === 12 ? 'شهري' : freq === 4 ? 'ربع سنوي' : freq === 2 ? 'نصف سنوي' : 'سنوي';
-
-    // سلسلة DPS لكل دفعة كان المستخدم يملك أسهماً عندها (بالترتيب الزمني)
-    let lastValidShares = 0, lastValidDate = null, lastValidAmt = 0;
-    const dpsSeries = [];   // { dps, date } — التاريخ لازم لنافذة الـ12 شهراً
-    for (let i = 0; i < tickerDivs.length; i++) {
-      const dt = _divSortDate(tickerDivs[i]);
-      const sh = _sharesAtDate(ticker, dt);
-      if (sh >= 0.001) {
-        dpsSeries.push({ dps: +tickerDivs[i].amount / sh, date: dt });
-        lastValidShares = sh;
-        lastValidDate   = dt;
-        lastValidAmt    = +tickerDivs[i].amount;
-      }
-    }
-
-
-    // م.22 — إعادة بيان المنحة قبل جمع نافذة الاثني عشر شهراً.
-    // بلا هذا: البسط بأساس ما قبل المنحة والمقام بأسهم اليوم ⇒ سابقة
-    // الرياض 1:3 تعطي 1,866 ر.س بدل 1,400 (+33%) على دخلٍ لم يتغيّر.
-    applyGrantRestatement(dpsSeries, grantRestateFactors(
-      (txBuyRows || []).filter(x => x.ticker === ticker && x.type === 'grant'),
-      d => _sharesAtDate(ticker, d)));
-
-    // DPS السنوي المتوقع = مجموع DPS آخر 12 شهراً (قرار المالك 2026-08).
-    // كان: دفعة واحدة (وسيط أو آخر دفعة) × الدورية — وهو يفترض تساوي الدفعات،
-    // فيضخّم النمط السعودي الشائع (مرحلي صغير + ختامي كبير) حتى +129%، ويتذبذب
-    // ±20% لنفس السهم حسب شهر فتح الصفحة رغم ثبات سياسة الشركة. مجموع الاثني
-    // عشر شهراً يعطي الرقم نفسه في كل الحالات بلا فروع اتجاه.
-    // احتياطي للموزّع السنوي الذي دفعته الأخيرة تجاوزت 12 شهراً ولمّا يُعدّ منقطعاً:
-    // مجموع آخر دورة كاملة (آخر freq دفعة).
-    let dps, lastDivDate, sharesAtRefDiv, dpsTrend = 'ttm';
-    if (dpsSeries.length) {
-      // AUDIT-FIX (2026-08-18): النافذة كانت مفتوحة من الأعلى فيدخلها التوزيع
-      // المُعلَن المسجَّل بتاريخ صرف قادم قبل استلامه (نفس الإصلاح في dashboard.js).
-      const cutoff = Date.now() - 365 * 86400000, nowTs = Date.now();
-      const ttmDps = dpsSeries
-        .filter(p => { const t = parseDateLocal(p.date).getTime(); return t >= cutoff && t <= nowTs; })
-        .reduce((s, p) => s + p.dps, 0);
-      if (ttmDps > 0) {
-        dps = ttmDps / freq;              // يُضرب بـ freq لاحقاً → المجموع كما هو
-      } else {
-        const cycle = dpsSeries.slice(-freq).reduce((s, p) => s + p.dps, 0);
-        dps = cycle / freq;
-        dpsTrend = 'last-cycle';
-      }
-      lastDivDate    = lastValidDate;
-      sharesAtRefDiv = lastValidShares;
-    } else {
-      return; // لا يمكن استنتاج توزيع السهم من مبلغ بلا عدد أسهم تاريخي.
-    }
-
-    const currentShares = +holding.shares;
-    const projected = dps * freq * currentShares;
-
-    // AUDIT-FIX (2026-08): «الدخل المتوقع» كان يُسقط دخلاً كاملاً لسهم توقّف عن
-    // التوزيع منذ سنوات — lastDivDate كان يُخزَّن ولا يُفحص في أي شرط. سهم قطع
-    // توزيعه هو حالة «فشل بوابة الاستدامة» في الدستور (§4 الفلتر 1) فلا يجوز
-    // بناء دخل تقاعدي متوقَّع عليه. القاعدة: تجاوز 1.75 ضعف دورته المعتادة بلا
-    // توزيع = فوّت دورة كاملة مع مهلة → يُستبعد من المجموع ويُعلَن صراحةً (§8:
-    // لا إسقاط صامت — يظهر في التحذير مع عدد أشهر الانقطاع).
-    const daysSinceDiv = lastDivDate
-      ? Math.floor((Date.now() - parseDateLocal(lastDivDate).getTime()) / 86400000)
-      : null;
-    const staleAfter = dividendStaleDays(freq);
-    const isStale    = daysSinceDiv != null && daysSinceDiv > staleAfter;
-
-    if (!isStale) total += projected;
-
-    breakdown.push({
-      ticker, name: holding.name || ticker,
-      dps, freq, freqLabel, currentShares,
-      lastDivDate, lastDivAmt: lastValidAmt,
-      sharesAtLastDiv: sharesAtRefDiv, projected, usedFallback: false, dpsTrend,
-      isStale, daysSinceDiv,
-    });
-  });
-
-  const stale = breakdown.filter(b => b.isStale);
-  return { total, breakdown, stale };
+  return FinancialData.forwardView(dividendFinancialMetrics());
 }
 
-// ── شريط الإحصائيات الكلية ────────────────────────────────────
-function renderDivStats(fwdPrecomputed) {
+function renderDivStats() {
   const el = document.getElementById('div-stats');
-  if (!el) return;
-
-  const currentYear = new Date().getFullYear();
-  const today       = new Date();
-  const startOfYear = new Date(currentYear, 0, 1);
-  const daysElapsed = Math.floor((today - startOfYear) / 86400000) + 1;
-  const daysInYear  = ((currentYear % 4 === 0 && currentYear % 100 !== 0) || currentYear % 400 === 0) ? 366 : 365;
-
-  // ⚠️ المُعلَن بتاريخ صرفٍ قادم ليس دخلاً محقّقاً — و`_ttmDividends` وسلسلة
-  // الدخل المتوقّع تُسقطانه عمداً، وهذان الرقمان لا. و`+d.year` حقلٌ مستقل
-  // قد يخالف التاريخ. قياس: ثلاث توزيعات ×1,000 إحداها مستقبلية ⇒
-  // «إجمالي الأرباح 3,000» والمستلَم 2,000، و«أرباح 2026» 2,000 والفعلي 1,000.
-  const _nowRef  = new Date();
-  const _paidDiv = dividends.map(d => ({ d, dt: dividendFlowDate(d, _nowRef) })).filter(x => x.dt);
-  const _pendingDiv = dividends.length - _paidDiv.length;
-  const totalAll = _paidDiv.reduce((s, x) => s + +x.d.amount, 0);
-  const yearDiv  = _paidDiv.filter(x => x.dt.getFullYear() === currentYear)
-                           .reduce((s, x) => s + +x.d.amount, 0);
-  const ttm      = _ttmDividends();
-  const netCapital = _currentCostBasis();
-
-  // Current Yield = الدخل المتوقع ÷ القيمة السوقية الحالية
-  const currentMarketVal = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
-
-  // TTM YOC — مفيد لكنه متأثر بنمو المحفظة (المقام الحالي أكبر من متوسط الفترة)
-  const ttmYoc    = netCapital > 0 ? ttm / netCapital * 100 : 0;
-  const ttmYocCls = ttmYoc >= 5 ? 'text-success' : ttmYoc >= 3 ? 'text-accent' : 'text-muted';
-
-  // Forward Projected — الأصح للمحافظ النامية: آخر دفعة لكل سهم × دوريتها × الأسهم الحالية
-  const fwd        = fwdPrecomputed || _projectedAnnualIncome();
-  const fwdYoc     = netCapital > 0 ? fwd.total / netCapital * 100 : 0;
-  const fwdYocCls  = fwdYoc >= 5 ? 'text-success' : fwdYoc >= 3 ? 'text-accent' : 'text-muted';
-
-  // ── شارة نضج: العائد التوزيعي مبكّر قبل اكتمال دورة سنة كاملة ──
-  // AUDIT-FIX: كان يفحص متغير transactions (معرَّف في transactions.js غير المحمّل هنا)
-  // فيرجع دائماً عمراً صفرياً — نشتق أول شراء من txBuyRows المتاحة فعلاً في الصفحة.
-  const _firstBuy = txBuyRows.filter(t => t.date).map(t => t.date).sort()[0];
-  const _ageM     = (typeof portfolioAgeMonths === 'function') ? portfolioAgeMonths(_firstBuy) : 0;
-  const _divCalYr = new Set(dividends.map(d => +d.year || new Date(d.date).getFullYear())).size;
-  // AUDIT-FIX: أرضية Math.max(1,…) كانت تجعل «لم تكتمل دورة سنوية» (divYears < 1)
-  // مستحيلة — الآن 0 قبل اكتمال 12 شهراً حتى تعمل شارة «مبكّر» في assessMetricMaturity.
-  const _mDiv     = assessMetricMaturity('divYield', {
-    ageMonths: _ageM,
-    divYears:  Math.min(_divCalYr, _ageM >= 12 ? Math.ceil(_ageM / 12) : 0),
-    divCount:  dividends.length,
-  });
-  const _dvBadge  = maturityBadge(_mDiv.level, _mDiv.reason);
-
-  // عدد الأسهم الموزِّعة
-  const uniqueTickers = new Set(dividends.map(d => d.ticker)).size;
-  const coveredByFwd  = fwd.breakdown.length;
-
-  // ملاحظة TTM
-  const ttmNote = ttmYoc < fwdYoc
-    ? `<div class="tx-stat-sub" style="color:var(--warning,#f0b429)" title="سبب الفرق: TTM يقسم على المحفظة الحالية الكاملة، لكن الأرباح المقيسة جُمعت حين كانت المحفظة أصغر — الـ Forward أدق.">▲ أقل من المتوقع (نمو المحفظة)</div>`
-    : `<div class="tx-stat-sub">TTM ÷ تكلفة الحيازات</div>`;
-
-  el.innerHTML = `
-    <div class="tx-stat-item">
-      <div class="tx-stat-val text-success">${formatSAR(totalAll)}</div>
-      <div class="tx-stat-lbl">إجمالي الأرباح (كل الأوقات)</div>
-    </div>
-    <div class="tx-stat-divider"></div>
-    <div class="tx-stat-item">
-      <div class="tx-stat-val text-accent">${formatSAR(yearDiv)}</div>
-      <div class="tx-stat-lbl">أرباح ${currentYear} حتى الآن</div>
-      <div class="tx-stat-sub">يوم ${daysElapsed} من ${daysInYear}</div>
-    </div>
-    <div class="tx-stat-divider"></div>
-    <div class="tx-stat-item">
-      <div class="tx-stat-val text-accent" title="مجموع التوزيعات الفعلية المستلمة خلال آخر 12 شهراً">${formatSAR(ttm)}</div>
-      <div class="tx-stat-lbl">أرباح آخر 12 شهراً (TTM)</div>
-      <div class="tx-stat-sub">فعلي — ≈ ${formatSAR(ttm/12)} / شهر</div>
-    </div>
-    <div class="tx-stat-divider"></div>
-    <div class="tx-stat-item"
-      title="TTM YOC = أرباح آخر 12 شهر ÷ تكلفة الحيازات الحالية&#10;قد يبدو منخفضاً إذا نمت المحفظة مؤخراً (المقام أكبر من متوسط الفترة)">
-      <div class="tx-stat-val ${ttmYocCls}">${ttmYoc.toFixed(2)}%${_dvBadge}</div>
-      <div class="tx-stat-lbl">YOC الفعلي (TTM)</div>
-      ${ttmNote}
-    </div>
-    <div class="tx-stat-divider"></div>
-    <div class="tx-stat-item"
-      title="Forward Projected = لكل سهم: مجموع التوزيع للسهم خلال آخر 12 شهراً × أسهمك الحالية&#10;هذا ما تستخدمه ياهو فاينانس وإنفستنج كوم&#10;يعكس ما تتوقع استلامه سنوياً من محفظتك الحالية&#10;مغطى: ${coveredByFwd} رمز من أصل ${uniqueTickers}">
-      <div class="tx-stat-val ${fwdYocCls}">${fwdYoc.toFixed(2)}%${_dvBadge}</div>
-      <div class="tx-stat-lbl">العائد المتوقع (Forward)</div>
-      <div class="tx-stat-sub" style="color:var(--success,#3fb950)">≈ ${formatSAR(fwd.total)} سنوياً</div>
-    </div>
-    <div class="tx-stat-divider"></div>
-    <div class="tx-stat-item">
-      <div class="tx-stat-val text-success"
-        title="الدخل التوزيعي السنوي المتوقع من المحفظة الحالية&#10;= مجموع (مجموع التوزيع للسهم خلال آخر 12 شهراً × أسهمك الحالية) لكل رمز">
-        ${formatSAR(fwd.total)}
-      </div>
-      <div class="tx-stat-lbl">الدخل المتوقع / سنة</div>
-      <div class="tx-stat-sub" style="color:var(--success,#3fb950)">≈ ${formatSAR(fwd.total/12)} / شهر</div>
-    </div>
-    <div class="tx-stat-divider"></div>
-    ${currentMarketVal > 0 ? `
-    <div class="tx-stat-item"
-      title="Current Yield = الدخل المتوقع ÷ القيمة السوقية الحالية&#10;هذا ما يدفعه السوق الآن مقابل محفظتك&#10;اقارنه بـ YOC لمعرفة تكلفة الفرصة البديلة">
-      <div class="tx-stat-val ${fwd.total/currentMarketVal*100 >= 5 ? 'text-success' : fwd.total/currentMarketVal*100 >= 3 ? 'text-accent' : 'text-muted'}">${(fwd.total / currentMarketVal * 100).toFixed(2)}%</div>
-      <div class="tx-stat-lbl">العائد السوقي الحالي</div>
-      <div class="tx-stat-sub">Forward ÷ القيمة السوقية</div>
-    </div>
-    <div class="tx-stat-divider"></div>` : ''}
-    <div class="tx-stat-item">
-      <div class="tx-stat-val">${formatSAR(netCapital)}</div>
-      <div class="tx-stat-lbl">تكلفة الحيازات الحالية</div>
-      <div class="tx-stat-sub">متوسط التكلفة × الأسهم المتبقية</div>
-    </div>
-    <div class="tx-stat-divider"></div>
-    <div class="tx-stat-item">
-      <div class="tx-stat-val">${uniqueTickers}</div>
-      <div class="tx-stat-lbl">أسهم موزِّعة</div>
-      <div class="tx-stat-sub">${coveredByFwd} مغطى بـ Forward</div>
-    </div>`;
-
-  // إعلان صريح عن الأسهم المستبعَدة من الدخل المتوقع لانقطاع توزيعها (§8)
-  const staleEl = document.getElementById('div-stale-note');
-  if (staleEl) {
-    const st = fwd.stale || [];
-    if (!st.length) { staleEl.style.display = 'none'; staleEl.innerHTML = ''; }
-    else {
-      staleEl.style.display = '';
-      const items = st.map(s =>
-        `${esc(s.name || s.ticker)} (${Math.round(s.daysSinceDiv / 30.44)} شهراً بلا توزيع، كان متوقّعه ${formatSAR(s.projected)})`
-      ).join(' · ');
-      staleEl.innerHTML = `<div class="note" data-state="warn"><span class="ic">⚠️</span><div>
-        <b>مستبعَد من «الدخل المتوقع»:</b> ${items}<br>
-        <span class="text-muted">انقطاع التوزيع إشارة فشل بوابة الاستدامة (الدستور §4 الفلتر 1) —
-        لا يُبنى عليه دخل متوقَّع. راجع السهم في محرّك القرار.</span></div></div>`;
-    }
-  }
-
-  // عرض مؤشر ثقة البيانات التوزيعية
-  renderDivConfidenceBanner(netCapital, ttm, fwd.total, fwd.breakdown.length);
+  if (el) el.innerHTML = FinancialData.view(dividendFinancialMetrics());
 }
 
-// ── مؤشر ثقة البيانات التوزيعية ─────────────────────────────────────────
+function renderVerifiedDividendGrowth() {
+  const body = document.getElementById('div-quality-body');
+  if (!body) return;
+  const rows = dividendFinancialMetrics().rows;
+  body.innerHTML = '<div class="table-wrapper"><table><thead><tr><th>الشركة</th>' +
+    [1, 3, 5, 10].map(n => `<th>${n} سنة</th>`).join('') + '</tr></thead><tbody>' +
+    rows.map(r => '<tr><td>' + esc(r.name) + '</td>' + [1, 3, 5, 10].map(n =>
+      '<td>' + (r.growth[n] == null ? 'غير مكتمل' : r.growth[n].toFixed(2) + '%') + '</td>').join('') +
+      '</tr>').join('') + '</tbody></table></div>';
+}
+
 function renderDivConfidenceBanner(costBasis, ttm, fwdIncome, fwdCoveredCount) {
   const el = document.getElementById('div-confidence-banner');
   if (!el) return;
@@ -877,7 +658,7 @@ function renderYearlySummary({ yearPortfolio }, fwdPrecomputed) {
       </td>
       <td class="num text-muted" title="تكلفة الحيازات الحالية">${fwdNetCap > 0 ? formatSAR(fwdNetCap) : '—'}</td>
       <td class="num text-success bold"
-        title="الدخل السنوي المتوقع من المحفظة الحالية&#10;= مجموع (مجموع التوزيع للسهم خلال آخر 12 شهراً × أسهمك الحالية) لكل رمز">
+        title="من سجل التقديرات السنوية الموثقة للشركات والحيازات الحالية">
         ${formatSAR(fwd.total)}
         <br><span class="small text-muted">≈ ${formatSAR(fwd.total/12)} / شهر</span>
       </td>
@@ -991,7 +772,7 @@ function renderHoldingSummary({ tickerYearCost, tickerYearPortfolio }, fwdPrecom
         <th title="صافي رأس المال المستثمر في هذا السهم حتى 31 ديسمبر = مشتريات تراكمية − مبيعات تراكمية">قيمة الاستثمار${selectedYear!=='all'?' '+selectedYear:''}</th>
         <th>الأرباح${selectedYear!=='all'?' '+selectedYear:''}</th>
         <th title="العائد على التكلفة = أرباح ÷ قيمة الاستثمار">YOC % فعلي</th>
-        ${showFwdCol ? `<th title="Forward = مجموع التوزيع للسهم خلال آخر 12 شهراً × أسهمك الحالية — مثل ياهو فاينانس&#10;الأدق للمحافظ النامية" style="color:var(--success)">▶ Forward / سنة</th>` : ''}
+        ${showFwdCol ? `<th title="Forward من سجل الشركات الموثق" style="color:var(--success)">▶ Forward / سنة</th>` : ''}
         <th>ثقة البيانات</th>
       </tr></thead>
       <tbody>${rows.length ? rows.map(r => {
@@ -1892,13 +1673,14 @@ function toggleArchivedSection() {
 
 if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
   window.buildDividendReview = data => {
+    dividendIssuerSources = data.issuerSources;
     dividends = data.dividendRecords;
     holdings = data.holdings;
     txBuyRows = data.transactions.filter(t => t.type === 'buy' || t.type === 'grant');
     txSellRows = data.transactions.filter(t => t.type === 'sell');
     _invalidateSharesCache();
     return {
-      quality: dividendQualityData(),
+      companyGrowth: dividendFinancialMetrics().rows.map(r => ({ ticker: r.ticker, name: r.name, growth: r.growth })),
       forward: _projectedAnnualIncome(),
       costMaps: buildCostMaps(),
     };

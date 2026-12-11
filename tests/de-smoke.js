@@ -133,7 +133,7 @@ function load(f) {
 }
 
 // نفس ترتيب decision-engine.html
-['js/utils.js', 'js/constitution.js', 'js/constitution-data.js'].forEach(load);
+['js/utils.js', 'js/constitution.js', 'js/constitution-data.js', 'js/financial-engine.js', 'js/financial-data.js'].forEach(load);
 
 // بدائل بعد utils.js (تدهس تعريفاته)
 ctx.requireAuth = async () => ({ id: 'u1' });

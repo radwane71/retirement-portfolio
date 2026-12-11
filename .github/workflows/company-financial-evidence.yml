@@ -1,0 +1,37 @@
+name: Company financial evidence
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 5 * * 0-4'
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    if: vars.COMPANY_FINANCIAL_SOURCE_LIST != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fetch official evidence
+        env:
+          SOURCE_LIST: ${{ vars.COMPANY_FINANCIAL_SOURCE_LIST }}
+        run: |
+          printf '%s' "$SOURCE_LIST" > "$RUNNER_TEMP/company-sources.json"
+          node scripts/check-company-financial-sources.mjs "$RUNNER_TEMP/company-sources.json" company-evidence
+      - name: Prepare normalized imports for review
+        if: vars.COMPANY_FINANCIAL_JSON_FEED != ''
+        env:
+          FEED: ${{ vars.COMPANY_FINANCIAL_JSON_FEED }}
+        run: node scripts/stage-company-financials.mjs --feed "$FEED" > company-evidence/pending.sql
+      - name: Upload official source snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: company-financial-evidence
+          path: company-evidence/
+          retention-days: 14

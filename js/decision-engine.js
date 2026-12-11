@@ -135,6 +135,7 @@ const ENGINE_VAL_KEY = 'valuation_history_v1';
 const VAL_STALE_DAYS = 180; // آخر تقييم أقدم من 6 أشهر = قديم
 const REVIEW_CYCLE_DAYS = CYCLE_DAYS; // المصدر الوحيد: constitution.js
 let engineCfg    = {}; // ticker → مدخلات المحرّك اليدوية (استدامة/قيادي/نوع/عادلة يدوية)
+let decisionDataQuality = null;
 let _results     = []; // مخرجات التقييم لكل سهم (للتصدير)
 
 // ══════════════════════════════════════════════════════════════════════
@@ -476,6 +477,15 @@ function readingsFor(ticker, signalKey) {
 }
 
 function sustainabilityOf(h) {
+  if (decisionDataQuality) {
+    const assessed = decisionDataQuality[h.ticker];
+    const status = assessed?.review.sustainability;
+    if (status === 'fail' && assessed.row.ttmDps != null) {
+      return { status: 'fail', reason: 'فشل في مراجعة الاستدامة الموثقة', signalKeys: [] };
+    }
+    if (!assessed?.allowed) return { status: 'unknown', reason: 'مدخلات مالية جوهرية غير مكتملة', signalKeys: [] };
+    return { status, reason: 'مراجعة استدامة موثقة', signalKeys: [] };
+  }
   const cfg = engineCfg[h.ticker] || {};
   let cov = cfg.divCoverage  || ({ yes: 'covered', no: 'weak' })[cfg.divCovered];
   let fun = cfg.fundamentals || ({ yes: 'healthy', no: 'soft' })[cfg.fundHealthy];
@@ -847,6 +857,10 @@ function evaluateHolding(h, ctx) {
     return { ...base, action: 'exit', label: 'تصفية', priority: 1, severity: 'red',
       reason: `تدهور مؤكّد/مزمن ببوابة الاستدامة (الفلتر 1): ${sus.reason}` };
   }
+  if (decisionDataQuality && sus.status === 'unknown') {
+    return { ...base, action: 'monitor', label: 'القرار غير مكتمل', severity: 'monitor',
+      priority: 3, reason: sus.reason };
+  }
   // قلق مؤقت (ربع واحد) → مراقبة، لا تصفية. AUDIT-FIX (2026-08): بلا رجوع مبكر —
   // «المراقبة» لا توقف سلسلة الفلاتر: فحوص كسر سقف الوزن / نطاق التخفيف / سقف
   // القيمة تُستكمل (الفلتر 4: لو الوزن > السقف خفّف بغضّ النظر عن القيمة)، وإن
@@ -1008,7 +1022,7 @@ async function init() {
 }
 
 async function loadAll() {
-  const [rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal] = await Promise.all([
+  const [rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal, issuerSources] = await Promise.all([
     supabaseClient.from('holdings').select('ticker, name, sector, shares, avg_price, current_price, price_updated_at, price_manual').order('ticker'),
     supabaseClient.from('stock_targets').select('ticker, target_pct'),
     loadUserSetting(ENGINE_STORE_KEY),
@@ -1025,9 +1039,10 @@ async function loadAll() {
     // أهداف القطاعات — تُستعمل في «خطة الوصول إلى أهدافك» (المستوى القطاعي)
     supabaseClient.from('sector_targets').select('sector, target_pct'),
     loadUserSettingState(RET_GOAL_LS_KEY),
+    FinancialData.issuer(supabaseClient),
   ]);
   return prepareDecisionData({
-    rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal,
+    rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal, issuerSources,
     overrideDates: await loadUserSetting('target_review_dates_v1'),
     readings: await cdLoad('readings', {}),
     categories: await cdLoad('categoryHistory', {}),
@@ -1038,7 +1053,7 @@ async function loadAll() {
 
 function prepareDecisionData({
   rH, rT, rEng, rTasks, rDiv, rVal, rTx, rRev, rZero, rPW, rSecT, rGoal,
-  overrideDates, readings, categories, deferred, audit,
+  overrideDates, readings, categories, deferred, audit, issuerSources,
 }) {
   // فشل التحميل = مجموعة فارغة، وهو الجانب الآمن (لا أوامر تصفية مخترَعة)
   zeroTargets = new Set(Array.isArray(rZero) ? rZero : []);
@@ -1055,6 +1070,7 @@ function prepareDecisionData({
   }
 
   holdings = rH.data || [];
+  decisionDataQuality = issuerSources ? FinancialData.decisionInputs(holdings, issuerSources) : null;
   stockTargets = {};
   (rT.data || []).forEach(r => { stockTargets[r.ticker] = r; });
   sectorTargets = {};
@@ -3922,6 +3938,7 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
       rRev: rows(data.reviewLog.slice().reverse()), rZero: data.zeroTargets,
       rPW: JSON.parse(JSON.stringify(data.priceWatch || {})), rSecT: rows(data.sectorTargets),
       rGoal: { value: data.retGoal }, overrideDates: data.overrideDates,
+      issuerSources: data.issuerSources,
       readings: data.readings, categories: data.categories, deferred: data.deferred, audit: data.audit,
     });
     const totalValue = holdings.reduce((sum, h) => sum + (+h.shares * +h.current_price), 0);

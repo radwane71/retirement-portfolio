@@ -1621,6 +1621,11 @@ async function exportMonthlyReviewMD() {
     const cashflows = rawCashflows.filter(c => c.is_archived === false);
     const dividendAsOf = new Date();
     const dividends = dividendRecords.filter(d => dividendFlowDate(d, dividendAsOf));
+    const issuerSources = await FinancialData.issuer(supabaseClient);
+    const financial = FinancialData.fromSources(holdings, issuerSources, { dividends: dividendRecords, transactions });
+    const portfolioReturn = FinancialEngine.portfolioXirr({ holdings, cashflows,
+      cash: portfolioCashRows.length === 1 ? portfolioCashRows[0].amount : null,
+      asOf: FinancialData.day(), solve: computeXIRR });
 
     // صفحة الأهداف تعرض وتحفظ فقط: الحيازات الحالية + أسهم user_stocks المخططة.
     // قد يبقى في stock_targets صف قديم بعد بيع سهم وحذفه من user_stocks (مثل 4344)،
@@ -1672,6 +1677,7 @@ async function exportMonthlyReviewMD() {
     const priceHistory = await syncedGet('price_history_v1', null);
     const forecastPlans = await syncedGet('forecast_plans_v1', []);
     const reviewData = {
+      issuerSources, cashForReturn: portfolioCashRows.length === 1 ? portfolioCashRows[0].amount : null,
       holdings, transactions, dividendRecords, dividends, cashflows, snapshots, priceHistory,
       valuations, stockTargets, sectorTargets, tasks, reviewLog, retGoal, userStocks,
       forecastPlans: Array.isArray(forecastPlans) ? forecastPlans : [],
@@ -2455,19 +2461,7 @@ async function exportMonthlyReviewMD() {
 
     // ── XIRR: معدل العائد الداخلي الحقيقي ──────────────────────
     // M-6: use parseDateLocal to avoid UTC-midnight off-by-one on date strings
-    const xirrFlows = [];
-    transactions.forEach(t => {
-      if (t.type === 'buy')  xirrFlows.push({ date: parseDateLocal(t.date), amount: -(+t.total) });
-      if (t.type === 'sell') xirrFlows.push({ date: parseDateLocal(t.date), amount: +(+t.total) });
-    });
-    // AUDIT-FIX 2026-08-21 (#44): كان يفترض «1 يونيو» بلا سقف عند اليوم، فتدخل
-    // توزيعة مُعلَنة لم تُصرف كتدفّق موجب. التعريف الموحَّد في utils.js.
-    dividends.forEach(d => {
-      const dDate = dividendFlowDate(d, today);
-      if (dDate) xirrFlows.push({ date: dDate, amount: +d.amount });
-    });
-    if (totalMktValue > 0) xirrFlows.push({ date: new Date(), amount: totalMktValue });
-    const xirrResult = (typeof computeXIRR === 'function') ? computeXIRR(xirrFlows) : null;
+    const xirrResult = portfolioReturn.value;
 
     // AUDIT-FIX (2026-08-21): التعليق كان يصف منهجية لا يطبّقها الكود، والوسم
     // «Forward» كان يُستعمل هنا وفي §33 لتعريفين مختلفين بلا تمييز — رقمان
@@ -2487,13 +2481,8 @@ async function exportMonthlyReviewMD() {
     // على حقل **التاريخ** (نصف مفتوحة: > قبل سنة و≤ اليوم) مع احتياطي year/month
     // للسجلات بلا تاريخ. فكان الرقم يختلف بين التقرير والصفحتين لسببين: تعارض
     // الحقول المُدخلة يدوياً، وشهر تقويمي كامل مقابل نافذة متحركة.
-    const _ttmFrom = new Date(today.getFullYear() - 1, today.getMonth(), today.getDate());
-    const ttmDiv = dividends.reduce((s, d) => {
-      const dt = d.date ? parseDateLocal(d.date)
-        : (d.year ? new Date(+d.year, (+d.month || 1) - 1, 1) : null);
-      return (dt && !isNaN(dt) && dt > _ttmFrom && dt <= today) ? s + +d.amount : s;
-    }, 0);
-    const ttmYoc = totalCostBasis > 0 ? ttmDiv / totalCostBasis * 100 : 0;
+    const ttmDiv = financial.metrics.ttm.value;
+    const ttmYoc = financial.metrics.ttmYoc.value;
 
     p('```');
     p(`تاريخ التقرير              : ${dateStr}`);
@@ -2507,8 +2496,8 @@ async function exportMonthlyReviewMD() {
     p(`--- الأرباح الموزعة ---`);
     p(`إجمالي الأرباح (كل الأوقات) : ${SAR(totalDivAll)} ر.س`);
     p(`أرباح السنة الحالية ${today.getFullYear()}      : ${SAR(currentYearDivs)} ر.س`);
-    p(`أرباح آخر 12 شهراً (TTM)    : ${SAR(ttmDiv)} ر.س`);
-    p(`YOC على التكلفة (TTM)       : ${PCT(ttmYoc)}`);
+    p(`أرباح آخر 12 شهراً (TTM)    : ${ttmDiv == null ? 'غير مكتمل' : SAR(ttmDiv) + ' ر.س'}`);
+    p(`YOC على التكلفة (TTM)       : ${ttmYoc == null ? 'غير مكتمل' : PCT(ttmYoc)}`);
     p(`متوسط التوزيع السنوي (تاريخي): ${PCT(fwdYoc)}  (≈ ${SAR(avgRecentDiv)} / سنة — متوسط آخر سنتين تقويميتين ÷ القيمة السوقية)`);
     p(`  ← ليس «الدخل المتوقَّع». التقدير الأمامي في القسم 33، وهو المطابق للوحة وصفحة الأرباح.`);
     p(`--- التدفقات النقدية ---`);
@@ -3768,81 +3757,6 @@ async function exportMonthlyReviewMD() {
     // مساعدات مشتركة للأقسام التحليلية 30–33
     // ════════════════════════════════════════════════════════
     // عدد الأسهم المملوكة لرمز عند تاريخ معيّن (لاشتقاق DPS التاريخي)
-    const _sharesAtDate = (ticker, dateStr) => {
-      let sh = 0;
-      transactions
-        .filter(t => t.ticker === ticker && t.date && t.date <= dateStr)
-        .forEach(t => {
-          if (t.type === 'buy' || t.type === 'grant') sh += +t.shares;
-          else if (t.type === 'sell') sh -= +t.shares;
-        });
-      return sh;
-    };
-    // ══════════════════════════════════════════════════════════════
-    // الدخل التوزيعي المتوقَّع (Forward) — **منسوخ حرفياً** من قرار المالك
-    // 2026-08 المطبَّق في dashboard.js و dividends.js:
-    //     DPS السنوي = مجموع DPS آخر 12 شهراً (لا وسيط آخر freq دفعات)
-    //     المتوقَّع   = DPS × الأسهم الحالية
-    // AUDIT-FIX (2026-08-21): كانت هنا نسخة ثالثة متفرّعة تستخدم المنهجية
-    // المهجورة (وسيط النافذة + استثناء «تصاعدي») — وهي تفترض تساوي الدفعات
-    // فتضخّم النمط السعودي (مرحلي صغير + ختامي كبير) حتى +129%، وتفتقد فرع
-    // الدورية الشهرية فتقسم دخل الريت الشهري على ثلاثة، ولا تستبعد المنقطعين.
-    // فكان «الدخل المتوقع» و«نسبة تغطية هدف الدخل» في التقرير يخالفان اللوحة
-    // وصفحة الأرباح. **أي تعديل على المنهجية يجب أن يُطبَّق في الملفات الثلاثة.**
-    // ══════════════════════════════════════════════════════════════
-    const _computeForwardIncome = () => {
-      const rows = []; let total = 0; const stale = [];
-      const nowTs = today.getTime();
-      new Set(holdings.map(h => h.ticker)).forEach(ticker => {
-        const h = holdings.find(x => x.ticker === ticker);
-        if (!h || +h.shares <= 0) return;
-        const divs = dividends.filter(d => d.ticker === ticker)
-          .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
-        if (!divs.length) return;
-
-        const dateOf = d => (d.date ? parseDateLocal(d.date)
-          : (d.year ? new Date(+d.year, (+d.month || 1) - 1, 1) : null));
-
-        // AUDIT-FIX 2026-08-22: نُقل إلى utils.js/inferDividendFrequency ليكون
-        // تعريفاً واحداً لكل الصفحات بدل خمس نسخ متطابقة، وبحارس يمنع قلب
-        // موزّع سنوي إلى «شهري» بسبب تسجيلين متقاربين.
-        // ISO محلي — `toISOString` يزيح التاريخ بفارق المنطقة الزمنية فينقل
-        // توزيعة طرف الشهر إلى شهر آخر ويشوّه الفجوات.
-        const _isoLocal = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
-        const freq = inferDividendFrequency(divs.map(d => {
-          const x = dateOf(d); return x ? _isoLocal(x) : null;
-        }));
-
-        // DPS لكل دفعة = المبلغ ÷ الأسهم وقتها (المستلَم فقط — لا تواريخ مستقبلية)
-        const series = [];
-        divs.forEach(d => {
-          const dt = dateOf(d);
-          if (!dt || dt.getTime() > nowTs) return;      // مُعلَن لم يُصرف بعد
-          const sh = _sharesAtDate(ticker, d.date || '9999-12-31');
-          if (sh >= 0.001) series.push({ dps: +d.amount / sh, ts: dt.getTime() });
-        });
-        if (!series.length) return;
-
-        const cutoff = nowTs - 365 * 86400000;
-        const ttmDps = series.filter(x => x.ts >= cutoff).reduce((a, x) => a + x.dps, 0);
-        // احتياطي الموزّع السنوي الذي تجاوزت دفعته 12 شهراً: مجموع آخر دورة كاملة
-        const dpsAnnual = ttmDps > 0 ? ttmDps
-          : series.slice(-freq).reduce((a, x) => a + x.dps, 0);
-
-        // استبعاد المنقطع — نفس عتبة الملفين: (365 ÷ freq) × 1.75
-        const lastTs = series[series.length - 1].ts;
-        const daysSince = Math.floor((nowTs - lastTs) / 86400000);
-        const staleAfter = dividendStaleDays(freq);
-        const projected = dpsAnnual * +h.shares;
-        if (daysSince > staleAfter) {
-          stale.push({ ticker, name: h.name || ticker, daysSince, projected });
-          return;                                        // لا يدخل المجموع
-        }
-        total += projected;
-        rows.push({ ticker, name: h.name || ticker, dps: dpsAnnual, freq, shares: +h.shares, projected });
-      });
-      return { total, rows, stale };
-    };
     // TWR (Modified Dietz) — نفس منطق performance.js
     // AUDIT-FIX (2026-08-21): حُذفت نسختا _dedupSnaps30 و_twr30 — كانتا نسخة
     // ثانية من منطق TWR داخل هذا الملف، بلا الفلتر الذي تطبّقه صفحة الأداء
@@ -3888,12 +3802,17 @@ async function exportMonthlyReviewMD() {
         + `المصدر المعتمد هنا صفحة الصكوك.
 `
       : '';
-    const _fwd         = _computeForwardIncome();
+    const forward = FinancialData.forwardView(financial);
+    const _fwd = { ...forward, rows: forward.breakdown };
+    h3('المؤشرات المالية ومصادرها');
+    jsonBlock({ metrics: { ...financial.metrics, xirr: portfolioReturn }, companies: financial.rows,
+      sourceErrors: Object.fromEntries(Object.entries(issuerSources).map(([name, r]) => [name, r.error])) });
 
     h3('العائد المعدَّل بالمخاطر');
     const risk = performanceReview?.risk;
     const drawdown = performanceReview?.drawdown;
-    if (performanceReview) p('أساس القياس: ' + performanceReview.riskBasis + '.');
+    if (performanceReview) p('أساس القياس ' + performanceReview.riskBasis +
+      ' · آخر تاريخ للسلسلة ' + (performanceReview.riskThrough || 'غير متاح') + '.');
     if (drawdown) p('أقصى تراجع: ' + PCT(drawdown.maxDD)
       + (drawdown.ddPeakDate ? ' من ' + drawdown.ddPeakDate + ' إلى ' + drawdown.ddTroughDate : ''));
     if (risk && !risk.insufficient) {
@@ -4022,7 +3941,7 @@ async function exportMonthlyReviewMD() {
         const top1 = sortedH[0]?.w || 0, top1n = sortedH[0]?.tk || '';
         const top3 = sortedH.slice(0, 3).reduce((s, h) => s + h.w, 0);
         const stockCount = holdings.length;
-        const fwdMonthly = _fwd.total / 12;
+        const fwdMonthly = _fwd.total == null ? null : _fwd.total / 12;
         const monthlyTarget = retGoal.monthly || 0;
         const swr = retGoal.swr || 4;
         const fireNumber = monthlyTarget > 0 ? (monthlyTarget * 12) / (swr / 100) : 0;
@@ -4054,7 +3973,8 @@ async function exportMonthlyReviewMD() {
         else bL = '🟢 توزيع متوازن';
         // محور C: تغطية الدخل
         let cL, cD;
-        if (!monthlyTarget) { cL = '⚪ هدف غير محدد'; cD = `دخل متوقع ${SAR(fwdMonthly)}/شهر`; }
+        if (fwdMonthly == null) { cL = 'غير مكتمل'; cD = 'تغطية Forward غير مكتملة'; }
+        else if (!monthlyTarget) { cL = '⚪ هدف غير محدد'; cD = `دخل متوقع ${SAR(fwdMonthly)}/شهر`; }
         else {
           const curCover = fwdMonthly / monthlyTarget * 100;
           if (curCover >= 100) { cL = '🟢 يغطي مصاريفك الآن'; cD = `${SAR(fwdMonthly)}/شهر ≥ الهدف ${SAR(monthlyTarget)}`; }
@@ -4130,10 +4050,10 @@ async function exportMonthlyReviewMD() {
     await tick('أداء التوزيعات المتقدم');
     h2('33. أداء التوزيعات المتقدم');
     if (dividendReview) {
-      h3('جودة التوزيعات حسب صفحة الأرباح الموزعة');
-      p(mdTable(['الرمز','الاسم','الدرجة من 100','الاستمرارية','النمو','الثبات','الدفعات المقيسة','الدفعات المسجّلة'],
-        dividendReview.quality.map(d => [d.ticker, d.name, d.totalScore, d.continuityScore,
-          d.growthScore, d.volatilityScore, d.scoredCount, d.recordedCount])));
+      h3('نمو توزيع السهم من بيانات الشركات الموثقة');
+      p(mdTable(['الرمز','الاسم','سنة','3 سنوات','5 سنوات','10 سنوات'],
+        dividendReview.companyGrowth.map(d => [d.ticker, d.name, ...[1, 3, 5, 10].map(y =>
+          d.growth[y] == null ? 'غير مكتمل' : PCT(d.growth[y]))])));
       jsonBlock(dividendReview);
     }
     h3('تاريخ توزيعات الشركات من إيداعات تداول');
@@ -4165,7 +4085,7 @@ async function exportMonthlyReviewMD() {
       p(`Div ROI ÷ إجمالي المشتريات التاريخية : ${divROI.toFixed(1)}%  (المقام ${SAR(_totalBuys)} — يشمل المراكز المصفّاة)`);
       p(`Div ROI ÷ تكلفة الحيازات القائمة     : ${_divROIHeld.toFixed(1)}%  (المقام ${SAR(_totalCost)} — رأس المال المنشغل الآن)`);
       p(`سنوات التعادل بالتوزيعات          : ${breakEvenYrs == null ? '—' : breakEvenYrs.toFixed(1) + ' سنة'}  (تكلفة الحيازة ÷ الدخل المتوقع سنوياً)`);
-      p(`الدخل التوزيعي المتوقع (Forward)  : ${SAR(_fwd.total)} ر.س/سنة  (مجموع DPS آخر 12 شهراً × أسهمك الحالية — نفس تعريف اللوحة وصفحة الأرباح)`);
+      p(`الدخل التوزيعي المتوقع (Forward)  : ${_fwd.total == null ? 'غير مكتمل' : SAR(_fwd.total) + ' ر.س/سنة'}`);
       if (_fwd.stale && _fwd.stale.length) {
         p(`مستبعَد كمنقطع                    : ${_fwd.stale.length} سهماً (${_fwd.stale.map(x => x.ticker + ' — ' + x.daysSince + ' يوماً').join('، ')})`);
       }
@@ -4226,34 +4146,10 @@ async function exportMonthlyReviewMD() {
         const _d = s => { const x = new Date(s); return isNaN(x.getTime()) ? null : x; };
 
         // ── XIRR للمحفظة ككل ──────────────────────────────
-        const pflows = [];
-        transactions.forEach(t => {
-          const dt = _d(t.date); if (!dt) return;
-          if (t.type === 'buy')  pflows.push({ date: dt, amount: -(+t.total || 0) });
-          if (t.type === 'sell') pflows.push({ date: dt, amount:  (+t.total || 0) });
-          // grant: منحة بلا تكلفة — لا تدفق نقدي
-        });
-        // AUDIT-FIX 2026-08-21 (#44): كان يُسقط كل توزيعة بلا حقل date كلياً بينما
-        // §10 في نفس الملف يحتسبها — فيطبع الملف الواحد XIRR بمجموعتَي تدفّقات.
-        dividends.forEach(dv => {
-          const dt = dividendFlowDate(dv, today); if (!dt) return;
-          pflows.push({ date: dt, amount: +dv.amount || 0 });
-        });
-        // AUDIT-FIX (2026-08-18): كانت القيمة النهائية = سوقية + نقد غير مستثمر،
-        // بينما التدفقات لا تحوي إيداع ذلك النقد كتدفق سالب. إضافة مبلغ للطرف
-        // النهائي بلا تكلفة مقابلة تضخّم XIRR بلا وجه حق. والأهم: §10 في نفس
-        // حزمة التقارير يستخدم الأسهم وحدها — فكان الملف الواحد يطبع رقمين
-        // مختلفين اسمهما «XIRR للمحفظة». الآن كلاهما على الأسهم وحدها.
-        if (_totalMkt > 0) pflows.push({ date: today, amount: _totalMkt });
 
-        const pXirr = computeXIRR(pflows);
-        p('```');
-        p(`عدد التدفقات المستخدمة   : ${pflows.length}`);
-        p(`أول تدفق                 : ${pflows.length ? new Date(Math.min(...pflows.map(f => f.date.getTime()))).toISOString().slice(0, 10) : '—'}`);
-        p(`القيمة النهائية المفترضة : ${SAR(_totalMkt)} ر.س (القيمة السوقية للأسهم — مطابقة للقسم 10)`);
-        p(`ملاحظة                   : النقد غير المستثمر (${SAR(portfolioCash)} ر.س) مستبعَد عمداً — لم يدخل كتدفق سالب فلا يصحّ ظهوره في الطرف النهائي.`);
-        p(`XIRR للمحفظة             : ${pXirr == null ? 'غير متوفر' : ((pXirr >= 0 ? '+' : '') + (pXirr).toFixed(2) + '%')}`);
-        p('```');
+        const pXirr = portfolioReturn.value;
+        p('القيمة النهائية تشمل الأسهم والنقد. التدفقات الخارجية هي الإيداعات والسحوبات المسجلة.');
+        p(`XIRR للمحفظة: ${pXirr == null ? 'غير مكتمل' : pXirr.toFixed(2) + '%'}`);
         if (pXirr == null) {
           p('⚠️ **غير متوفر:** يحتاج تدفقات موجبة وسالبة بتواريخ صالحة. لا يُقدَّر بديل.');
           noteMissing('XIRR للمحفظة', 'التدفقات غير كافية أو تواريخها غير صالحة.');
@@ -4682,9 +4578,9 @@ async function exportMonthlyReviewMD() {
       // ⑩ هدف الدخل
       {
         const goalMonthly = +retGoal.monthly || 0;
-        const fwdMonthly  = (_fwd?.total || 0) / 12;
+        const fwdMonthly  = _fwd.total == null ? null : _fwd.total / 12;
         addCheck(`هدف الدخل ${SAR(GOAL_MONTHLY_INCOME)} ر.س شهرياً بحلول 2045`, 'م.4 و7',
-          !goalMonthly ? '⚠️ غير قابل للفحص' : (fwdMonthly >= goalMonthly ? '✅ الهدف مُحقَّق' : '🟡 قيد البناء'),
+          !goalMonthly || fwdMonthly == null ? '⚠️ غير قابل للفحص' : (fwdMonthly >= goalMonthly ? '✅ الهدف مُحقَّق' : '🟡 قيد البناء'),
           !goalMonthly ? 'لم يُسجَّل هدف شهري في صفحة التقاعد.'
             : `الدخل التوزيعي المتوقع حالياً ${SAR(fwdMonthly)} ر.س/شهر مقابل هدف ${SAR(goalMonthly)} ر.س — نسبة التغطية ${PCT(goalMonthly > 0 ? fwdMonthly / goalMonthly * 100 : 0)}.`);
       }
@@ -5215,9 +5111,9 @@ async function exportMonthlyReviewMD() {
       const _liabNow    = _nwCurrent.totalLiabilities;
       const netWorthNow = _nwCurrent.netWorth;
       const unrealNow  = _totalMkt - _totalCost;
-      const fwdMonthly = (_fwd?.total || 0) / 12;
+      const fwdMonthly = _fwd.total == null ? null : _fwd.total / 12;
       const goalM      = +retGoal.monthly || 0;
-      const cover      = goalM > 0 ? fwdMonthly / goalM * 100 : null;
+      const cover      = goalM > 0 && fwdMonthly != null ? fwdMonthly / goalM * 100 : null;
 
       // الجدول يُبنى ككتلة واحدة ثم يُدفع مرة واحدة — دفع كل صف على حدة
       // يُدخل سطراً فارغاً بينها عند التجميع بـ join('\n') فينكسر الجدول.
@@ -5231,7 +5127,7 @@ async function exportMonthlyReviewMD() {
           unrealNow >= 0 ? 'مكسب غير محقَّق — لا يصير نقداً إلا بالبيع' : 'خسارة غير محقَّقة — ليست سبب بيع بذاتها (§8)');
       row('ربح/خسارة البيع المحقَّقة', (realizedNow >= 0 ? '+' : '') + SAR(realizedNow) + ' ر.س', 'فرق البيع دون التوزيعات؛ التوزيعات تظهر في السطر التالي');
       row('إجمالي التوزيعات المستلمة', SAR(_totalDiv) + ' ر.س', 'دخل نقدي فعلي دخل جيبك منذ البداية');
-      row('الدخل التوزيعي المتوقع', SAR(_fwd?.total || 0) + ' ر.س/سنة', `أي ${SAR(fwdMonthly)} ر.س شهرياً بمعدل التوزيع الحالي`);
+      row('الدخل التوزيعي المتوقع', _fwd.total == null ? 'غير مكتمل' : SAR(_fwd.total) + ' ر.س/سنة', `تغطية ${(100 * financial.metrics.forward.coverage).toFixed(1)}%`);
       row('هدف الدخل الشهري', goalM ? SAR(goalM) + ' ر.س' : 'غير مسجّل',
           cover == null ? 'سجّل الهدف في صفحة التقاعد ليُقاس التقدّم' : `التغطية الحالية ${PCT(cover)} من الهدف`);
       row('النقد غير المستثمر', SAR(portfolioCash) + ' ر.س', 'سيولة جاهزة — لا تُحتسب في عائد الأسهم');

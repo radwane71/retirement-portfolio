@@ -446,7 +446,7 @@ async function init() {
     document.getElementById('inp-goal-amount').value = String(GOAL_FIRE);
     renderHistSummary();
     buildScenarios();
-    renderScenarioCards();
+    if (_scenarios.length) renderScenarioCards();
     runForecast();
     syncPlanHorizonFromGlobal();   // خانة أفق الخطة تبدأ متبعةً للأفق العام
     await loadForecastPlans();
@@ -503,131 +503,22 @@ function _fwdSharesAtDate(txMap, ticker, dateStr) {
   return Math.max(0, shares);
 }
 
-function forecastProjectedAnnualIncome(holdingRows, divRows, txRows) {
-  const breakdown = [];
-  let total = 0;
-  const txMap = _fwdBuildTxMap(txRows || []);
-  const heldTickers = new Set((holdingRows || []).map(h => h.ticker));
-
-  heldTickers.forEach(ticker => {
-    const holding = (holdingRows || []).find(h => h.ticker === ticker);
-    if (!holding || +holding.shares <= 0) return;
-
-    const tickerDivs = (divRows || [])
-      .filter(d => d.ticker === ticker)
-      .sort((a, b) => _fwdDivSortDate(a).localeCompare(_fwdDivSortDate(b)));
-    if (!tickerDivs.length) return;
-
-    // الدورية = وسيط الفجوات الزمنية بين الدفعات (محصّن ضد دفعة مفقودة)
-    // AUDIT-FIX 2026-08-22: التعريف الموحَّد في utils.js — بحارس يمنع قلب موزّع
-    // سنوي إلى «شهري» بسبب تسجيلين متقاربين (النسخة السادسة من هذا المنطق).
-    const freq = inferDividendFrequency(tickerDivs.map(_fwdDivSortDate));
-    const freqLabel = freq === 12 ? 'شهري' : freq === 4 ? 'ربع سنوي' : freq === 2 ? 'نصف سنوي' : 'سنوي';
-
-    // سلسلة DPS لكل دفعة كان المالك يملك أسهماً عندها
-    let lastValidShares = 0, lastValidDate = null, lastValidAmt = 0;
-    const dpsSeries = [];
-    for (let i = 0; i < tickerDivs.length; i++) {
-      const dt = _fwdDivSortDate(tickerDivs[i]);
-      const sh = _fwdSharesAtDate(txMap, ticker, dt);
-      if (sh >= 0.001) {
-        dpsSeries.push({ dps: +tickerDivs[i].amount / sh, date: dt });
-        lastValidShares = sh; lastValidDate = dt; lastValidAmt = +tickerDivs[i].amount;
-      }
-    }
-
-
-    // م.22 — إعادة بيان المنحة قبل جمع نافذة الاثني عشر شهراً.
-    // بلا هذا: البسط بأساس ما قبل المنحة والمقام بأسهم اليوم ⇒ سابقة
-    // الرياض 1:3 تعطي 1,866 ر.س بدل 1,400 (+33%) على دخلٍ لم يتغيّر.
-    applyGrantRestatement(dpsSeries, grantRestateFactors(
-      (txMap[ticker] || []).filter(x => x.type === 'grant'),
-      d => _fwdSharesAtDate(txMap, ticker, d)));
-
-    // DPS السنوي المتوقَّع = مجموع DPS آخر 12 شهراً (قرار المالك 2026-08)
-    let dps, lastDivDate, sharesAtRefDiv, usedFallback = false, dpsTrend = 'ttm';
-    if (dpsSeries.length) {
-      // AUDIT-FIX (2026-08-18): النسخة الثالثة من هذا المنطق، وقد فاتها إغلاق
-      // النافذة عند اليوم (أُصلحت في dashboard.js و dividends.js و decision-*.js).
-      // التوزيع المُعلَن بتاريخ صرف قادم كان يدخل «آخر 12 شهراً» قبل استلامه فينتفخ
-      // عائد التوزيعات، ومنه إلى كل السيناريوهات ومسارات مونتي كارلو.
-      const cutoff = Date.now() - 365 * 86400000, nowTs = Date.now();
-      const ttmDps = dpsSeries
-        .filter(p => { const t = parseDateLocal(p.date).getTime(); return t >= cutoff && t <= nowTs; })
-        .reduce((s, p) => s + p.dps, 0);
-      if (ttmDps > 0) {
-        dps = ttmDps / freq;                       // يُضرب بـ freq لاحقاً → المجموع كما هو
-      } else {
-        dps = dpsSeries.slice(-freq).reduce((s, p) => s + p.dps, 0) / freq;
-        dpsTrend = 'last-cycle';
-      }
-      lastDivDate = lastValidDate;
-      sharesAtRefDiv = lastValidShares;
-    } else {
-      // اشترى السهم بعد كل التوزيعات المسجّلة → نقدّر من آخر سنة مكتملة
-      const lastDiv = tickerDivs[tickerDivs.length - 1];
-      lastDivDate   = _fwdDivSortDate(lastDiv);
-      const curYear = new Date().getFullYear();
-      const yearOf  = d => +d.year || new Date(_fwdDivSortDate(d)).getFullYear();
-      const completeYears = tickerDivs.map(yearOf).filter(y => y < curYear);
-      if (completeYears.length) {
-        const lastFullYear  = Math.max(...completeYears);
-        const fullYearTotal = tickerDivs.filter(d => yearOf(d) === lastFullYear)
-          .reduce((s, d) => s + +d.amount, 0);
-        dps = fullYearTotal > 0
-          ? fullYearTotal / +holding.shares / freq
-          : +lastDiv.amount / +holding.shares;
-      } else {
-        const lastYear     = Math.max(...tickerDivs.map(yearOf));
-        const partialDivs  = tickerDivs.filter(d => yearOf(d) === lastYear);
-        const partialTotal = partialDivs.reduce((s, d) => s + +d.amount, 0);
-        dps = partialTotal > 0 && partialDivs.length
-          ? partialTotal / +holding.shares / partialDivs.length
-          : +lastDiv.amount / +holding.shares;
-      }
-      sharesAtRefDiv = +holding.shares;
-      lastValidAmt   = +lastDiv.amount;
-      usedFallback   = true;
-    }
-
-    const currentShares = +holding.shares;
-    const projected     = dps * freq * currentShares;
-
-    // سهم قطع توزيعه (تجاوز 1.75× دورته) = فشل بوابة الاستدامة (الدستور §4)
-    // → يُستبعد من الدخل المتوقَّع ويُعلَن صراحةً (§8: لا إسقاط صامت).
-    const daysSinceDiv = lastDivDate
-      ? Math.floor((Date.now() - parseDateLocal(lastDivDate).getTime()) / 86400000) : null;
-    const staleAfter = dividendStaleDays(freq);
-    const isStale    = daysSinceDiv != null && daysSinceDiv > staleAfter;
-    if (!isStale) total += projected;
-
-    breakdown.push({
-      ticker, dps, freq, freqLabel, currentShares, lastDivDate,
-      lastDivAmt: lastValidAmt, sharesAtLastDiv: sharesAtRefDiv,
-      projected, usedFallback, dpsTrend, isStale, daysSinceDiv,
-    });
-  });
-
-  return { total, breakdown, stale: breakdown.filter(b => b.isStale) };
-}
-
-// ── Load historical data ───────────────────────────────────────────────
 async function loadHistoricalData() {
   // M-15: explicit high limit — Supabase default is 1000 rows which silently truncates
   //        large portfolios and corrupts XIRR / CWA / cap-growth calculations
   // هذه الصفحة تختص بمحفظة التقاعد الاستثمارية فقط (أسهم + ما تنتجه من توزيعات).
   // لا نجلب العقارات ولا صافي الثروة — مسار صافي الثروة عبر الزمن موجود في صفحته المستقلة.
-  const [rTx, rDiv, rH, rCf] = await Promise.all([
-    supabaseClient.from('transactions').select('type,total,shares,price,date,ticker').eq('is_archived',false).limit(100000),
-    // ticker + month مطلوبان لمحرّك الدخل المتوقَّع (forward) — لا تُزَل
-    supabaseClient.from('dividends').select('amount,year,month,date,ticker').eq('is_archived',false).order('year').limit(100000),
-    supabaseClient.from('holdings').select('shares,current_price,avg_price,ticker'),
-    supabaseClient.from('cashflow_entries').select('type,amount,date').eq('is_archived',false),
+  const [rTx, rDiv, rH, rCf, issuerSources, cashSource] = await Promise.all([
+    FinancialData.portfolioTable(supabaseClient, 'transactions'),
+    FinancialData.portfolioTable(supabaseClient, 'dividends'),
+    FinancialData.portfolioTable(supabaseClient, 'holdings'),
+    FinancialData.portfolioTable(supabaseClient, 'cashflow_entries'),
+    FinancialData.issuer(supabaseClient), FinancialData.read(supabaseClient, 'portfolio_cash'),
   ]);
-  return calculateForecastHistory(rTx, rDiv, rH, rCf);
+  return calculateForecastHistory(rTx, rDiv, rH, rCf, issuerSources, cashSource.rows?.length === 1 ? cashSource.rows[0].amount : null);
 }
 
-function calculateForecastHistory(rTx, rDiv, rH, rCf) {
+function calculateForecastHistory(rTx, rDiv, rH, rCf, issuerSources, cash) {
   const txRows  = rTx.data  || [];
   const divRows = rDiv.data || [];
   const hRows   = rH.data   || [];
@@ -668,7 +559,8 @@ function calculateForecastHistory(rTx, rDiv, rH, rCf) {
   });
   if (currentValue > 0) xirrFlows.push({ date: new Date(), amount: currentValue });
 
-  const xirrResult = computeXIRR(xirrFlows);   // من utils.js
+  const financial = FinancialData.fromSources(hRows, issuerSources, { dividends: rDiv.data, transactions: rTx.data });
+  const xirrResult = FinancialEngine.portfolioXirr({ holdings: rH.data, cash, cashflows: rCf.data, asOf: FinancialData.day(), solve: computeXIRR }).value;
 
   // عائد الأرباح السنوي: نستخدم آخر 12 شهراً فعلية (TTM) ÷ القيمة السوقية الحالية
   // TTM أدق من «متوسط آخر سنتين تقويميتين» لأن السنة التقويمية الحالية غالباً
@@ -715,22 +607,15 @@ function calculateForecastHistory(rTx, rDiv, rH, rCf) {
   // الآن: الدخل المتوقَّع من الحيازات الحالية (DPS آخر 12 شهراً × الأسهم
   // الحالية، باستبعاد المنقطع) ÷ القيمة السوقية الحالية = تعريف forward yield.
   // ══════════════════════════════════════════════════════════════════════
-  const fwdIncome    = forecastProjectedAnnualIncome(hRows, divRows, txRows);
-  const ttmDivYield  = currentValue > 0 ? avgRecentDiv / currentValue : 0.035;  // تاريخي
-  const fwdOk        = fwdIncome.total > 0 && currentValue > 0;
-  const divYieldSource = fwdOk ? 'forward' : 'historical';
-  const annDivYield  = fwdOk ? (fwdIncome.total / currentValue) : ttmDivYield;
-  // ⚠️ القصّ يُعلَن: عائدٌ يتجاوز 15% يعني خطأ بيانات أو حيازة صغيرة
-  // بتوزيع كبير — وكان يُقصّ بلا أي وسم، ثم يُعرض بشارة خضراء
-  // «✓ forward من حيازاتك» كأنه رقم مُتحقَّق منه. وعائد 14.7% على محفظة
-  // توزيعات سعودية رقم يستوجب مراجعة لا تمريراً (م.20).
-  const DIV_YIELD_SANE = 0.09;    // عتبة المراجعة لا القصّ
-  const safeDivYield = Math.min(0.15, Math.max(0, annDivYield));
-  const divYieldClamped = annDivYield > 0.15;
-  const divYieldSuspect = annDivYield > DIV_YIELD_SANE;
-  // العائد المستخدم في تفكيك XIRR يبقى التاريخي عمداً: التوزيعات الداخلة في
-  // XIRR هي المستلمة فعلاً، فطرح عائد forward منها يبخس نمو السعر بلا مبرر.
-  const safeTtmDivYield = Math.min(0.15, Math.max(0, ttmDivYield));
+
+  const fwdIncome = FinancialData.forwardView(financial);
+  const ttmDivYield = financial.metrics.ttmYield.value == null ? null : financial.metrics.ttmYield.value / 100;
+  const annDivYield = financial.metrics.forwardYield.value == null ? null : financial.metrics.forwardYield.value / 100;
+  const divYieldSource = annDivYield == null ? 'missing' : 'forward';
+  const safeDivYield = annDivYield;
+  const divYieldClamped = false;
+  const divYieldSuspect = annDivYield > 0.09;
+  const safeTtmDivYield = ttmDivYield;
 
   // annCapGrowth: XIRR إن توفّر، وإلا CAGR احتياطياً
   // L-5: use costBasis (WAC × current shares) not netCapital — costBasis better
@@ -909,7 +794,7 @@ function calculateForecastHistory(rTx, rDiv, rH, rCf) {
     blendedCapGrowth,                      // المستخدم فعلياً في السيناريوهات
     perfWeight,                            // وزن أدائك في المزج (مُقدِّر انكماش)
     marketBenchmark: MARKET_CAP_BENCHMARK,  // الأساس
-    safeDivYield, avgAnnualDiv,
+    safeDivYield, avgAnnualDiv, financial,
     divYieldSource,                        // 'forward' | 'historical'
     divYieldClamped, divYieldSuspect, divYieldRaw: annDivYield,
     fwdAnnualIncome: fwdIncome.total,
@@ -957,6 +842,7 @@ function buildScenarios(divOverride) {
   // base = معيار تاسي مُعدَّلاً بوزن انكماش صغير من أدائك (blendedCapGrowth)
   const base = _hist.blendedCapGrowth;
   const div  = divOverride !== undefined ? divOverride : _hist.safeDivYield;
+  if (div == null) { _scenarios = []; return; }
   // المتحفّظ يخفض معيار النمو السعري بنقطتين. محاكاة السوق تغطي الهبوط.
   const MARKET_LOW = Math.max(0, MARKET_CAP_BENCHMARK - 0.02);
   // سقف المتفائل = أعلى نافذة سعرية فعلية في تاريخ تاسي (10/15/20 سنة)،
@@ -1277,6 +1163,7 @@ function runForecast() {
 
   // إعادة بناء السيناريوهات بعائد الأرباح الصحيح
   buildScenarios(divYieldToUse);
+  if (divYieldToUse == null) return;
 
   const params = {
     startValue, dcaSchedule, dcaPeriods, lumpSum, horizonYears,
@@ -1307,7 +1194,7 @@ function runForecast() {
   renderScenarioDetail(horizonYears);
   updateChartSubtitle(params);
   // بطاقات السيناريو تعرض معدّلات _scenarios التي أعيد بناؤها للتو — حدّثها معها
-  renderScenarioCards();
+    if (_scenarios.length) renderScenarioCards();
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -1945,7 +1832,7 @@ function _projectConstant(pmt, inp, scenario, withInflation) {
 }
 
 function computeContributionPlan() {
-  if (!_hist || !_scenarios.length) { showToast('لا توجد بيانات كافية بعد', 'warning'); return; }
+  if (!_hist) { showToast('لا توجد بيانات كافية بعد', 'warning'); return; }
   const inp = _readPlanInputs();
   if (inp.goalAmount <= 0) { showToast('حدّد الهدف أولاً من بطاقة «تحديد الهدف» أعلاه', 'warning'); return; }
 
@@ -1953,6 +1840,7 @@ function computeContributionPlan() {
   const divOverride = parseFloat(document.getElementById('inp-div-yield').value);
   buildScenarios((Number.isFinite(divOverride) && divOverride >= 0) ? divOverride / 100 : _hist.safeDivYield);
   const scenario = _scenarios.find(s => s.key === inp.scenarioKey) || _scenarios[1];
+  if (!scenario) { showToast('أدخل افتراضاً لعائد التوزيع لإكمال الحساب', 'warning'); return; }
 
   const years = inp.horizonYears;
   // موحّد على ÷12 (نفس دلالة projectScenario ومونتي كارلو)
@@ -2925,6 +2813,8 @@ function renderHistSummary() {
       </span>`;
 
   // ── عائد التوزيعات: مصدر الرقم صريح ──
+  const financialView = document.getElementById('forecast-financial');
+  if (financialView && h.financial) financialView.innerHTML = FinancialData.view(h.financial);
   const fwdOk = h.divYieldSource === 'forward';
   const dyLabel = `${pct(h.safeDivYield)} <span style="font-size:0.63rem;color:${fwdOk ? 'var(--st-good)' : 'var(--st-warn)'}"
       title="${fwdOk
@@ -3000,7 +2890,7 @@ function renderHistSummary() {
   if (dyBadge) {
     dyBadge.textContent = h.divYieldSource === 'forward'
       ? `forward من حيازاتك: ${pct(h.safeDivYield)}`
-      : `تاريخي تقديري: ${pct(h.safeDivYield)}`;
+      : `عائد Forward غير مكتمل · أدخل افتراضاً للسيناريو`;
     dyBadge.title = h.divYieldSource === 'forward'
       ? `الدخل السنوي المتوقَّع ${fmt(h.fwdAnnualIncome)} ÷ القيمة السوقية ${fmt(h.currentValue)}`
       : 'لا توزيعات مسجّلة كافية لحساب الدخل المتوقَّع — الرقم تقديري من توزيعات آخر 12 شهراً';
@@ -3962,7 +3852,7 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
   window.buildForecastReview = data => {
     const rows = data => ({ data });
     _hist = calculateForecastHistory(rows(data.transactions), rows(data.dividendRecords),
-      rows(data.holdings), rows(data.cashflows));
+      rows(data.holdings), rows(data.cashflows), data.issuerSources, data.cashForReturn);
     buildScenarios();
     const start = new Date();
     const horizonYears = Math.max(1, _hist.fireGoal.target_year - start.getFullYear());
@@ -3978,6 +3868,10 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
       dcaSchedule: schedule, reinvestDividends: true, adjustInflation: true, inflationRate: 0.025 };
     const phase = buildPhaseSchedules(horizonYears * 12, true, schedule);
     const base = _scenarios.find(scenario => scenario.key === 'base');
+    if (!base) return {
+      current: { metrics: _hist.financial.metrics, status: 'غير مكتمل', scenarios: [] },
+      saved: data.forecastPlans.map(simulateSavedForecastForReview),
+    };
     const monteCarlo = summarizeReviewSimulation({
       startValue: params.startValue, lumpSum: 0, horizonYears, schedule: phase.dca,
       reinvestByMonth: phase.reinvest, divYield: base.divRate, inflationRate: params.inflationRate,

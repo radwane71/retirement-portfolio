@@ -702,6 +702,7 @@
   <script src="js/supabase.js?v=20260826b"></script>
   <script src="js/auth.js?v=20261210-pin3"></script>
   <script src="js/utils.js?v=20261129d"></script>
+  <script src="js/financial-engine.js?v=20261211"></script>
   <script src="js/constitution.js?v=20261129b"></script>
   <script src="js/constitution-data.js?v=20260826b"></script>
   <script src="js/tadawul-data.js?v=20260826b"></script>
@@ -1159,7 +1160,7 @@
     }
 
     function calculate_pe(eps, sector_pe) {
-      if (eps <= 0) return null;
+      if (eps <= 0 || !(sector_pe > 0)) return null;
       return eps * Math.min(sector_pe, 40);
     }
 
@@ -1252,8 +1253,8 @@
 
     function marginPair(price, comp) {
       if (!(price > 0) || !comp) return { text: '', dual: '' };
-      const pc = comp.min > 0 ? (comp.min - price) / comp.min * 100 : null;
-      const pa = comp.headline > 0 ? (comp.headline - price) / comp.headline * 100 : null;
+      const pc = FinancialEngine.safetyMargin(comp.min, price);
+      const pa = FinancialEngine.safetyMargin(comp.headline, price);
       const fmt = m => `${m > 0 ? '+' : ''}${m.toFixed(1)}%`;
       const main = pa != null
         ? `${pa > 0 ? '✅' : '⚠️'} ${Math.abs(pa).toFixed(1)}% ${pa > 0 ? 'هامش أمان' : 'مبالغ فيه'}`

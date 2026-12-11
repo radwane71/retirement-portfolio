@@ -184,6 +184,7 @@ function detailsHtml(summary, innerHtml, open = false) {
 let _tx       = [];
 let _holdings = [];
 let _divs     = [];
+let _portfolioReturn = null;
 let _cf       = [];   // cashflow_entries — للرأسمال التراكمي الفعلي
 let _snapshots = []; // net_worth_snapshots — لقيمة المحفظة التاريخية
 let _positionCache = null; // H-4: cache to avoid triple recomputation per render
@@ -199,13 +200,15 @@ async function init() {
   setActiveNav('nav-performance');
 
   // M-15: explicit high limit on all large tables — Supabase default 1000 truncates silently
-  const [rTx, rH, rDiv, rCf, rSnap] = await Promise.all([
+  const [rTx, rH, rDiv, rCf, rSnap, cashSource, externalSource] = await Promise.all([
     supabaseClient.from('transactions').select('*').eq('is_archived', false).order('date').limit(100000),
-    supabaseClient.from('holdings').select('*').limit(10000),
+    FinancialData.portfolioTable(supabaseClient, 'holdings'),
     supabaseClient.from('dividends').select('*').eq('is_archived', false).order('date').limit(100000),
     supabaseClient.from('cashflow_entries').select('date,type,amount').eq('is_archived', false).order('date').limit(100000),
     // snapshot_json يحمل auto_stocks — قيمة الأسهم وحدها داخل اللقطة اليدوية
     supabaseClient.from('net_worth_snapshots').select('date,total_value,notes,snapshot_json').order('date').limit(10000),
+    FinancialData.read(supabaseClient, 'portfolio_cash', user.id),
+    FinancialData.read(supabaseClient, 'cashflow_entries', user.id),
   ]);
 
   // AUDIT-FIX (2026-08): افحص .error لكل استعلام — الفشل الصامت كان يعرض محفظة فارغة
@@ -216,6 +219,13 @@ async function init() {
   };
   _tx        = _takeData(rTx,   'المعاملات');
   _holdings  = _takeData(rH,    'الحيازات');
+  _portfolioReturn = FinancialEngine.portfolioXirr({ holdings: rH.data,
+    cashflows: externalSource.rows, cash: cashSource.rows?.length === 1 ? cashSource.rows[0].amount : null,
+    asOf: FinancialData.day(), solve: computeXIRR });
+  const card = document.getElementById('portfolio-xirr-central');
+  if (card) card.textContent = 'XIRR للأسهم والنقد · ' +
+    (_portfolioReturn.value == null ? 'غير مكتمل' : _portfolioReturn.value.toFixed(2) + '%') +
+    ' · تغطية تقييم الأسهم ' + (_portfolioReturn.priceCoverage * 100).toFixed(1) + '%';
   _divs      = _takeData(rDiv,  'التوزيعات');
   _cf        = _takeData(rCf,   'التدفقات النقدية');
   _snapshots = _takeData(rSnap, 'لقطات صافي الثروة');
@@ -503,6 +513,8 @@ function renderKPIs() {
     ddEl.innerHTML    = maxDD.toFixed(2) + '%' + maturityBadge(_mDD.level, _mDD.reason);
     ddEl.className    = 'value num ' + (maxDD < -15 ? 'text-danger' : maxDD < -8 ? 'text-warning' : 'text-success');
     ddEl.title        = ddPeakDate ? `من ${formatDate(ddPeakDate)} إلى ${formatDate(ddTroughDate)}` : '';
+    const through = sortedSnaps.at(-1)?.date;
+    if (through) ddEl.append(document.createTextNode(' حتى ' + through));
   } else if (ddEl) {
     ddEl.textContent = '— (بيانات غير كافية)';
     ddEl.className   = 'value num text-muted';
@@ -521,6 +533,7 @@ function renderKPIs() {
       ? 'سلسلة يومية من أسعار الأسهم — أسهمك وحدها بالعائد الإجمالي (بلا نقد)'
       : 'لقطات صافي الثروة — مكوّن الأسهم فقط',
     points: _riskSeries ? _riskSeries.length : 0,
+    through: _riskSeries?.map(r => r.date).sort().at(-1) || null,
     // ⚠️ `{insufficient:true}` كائنٌ **صادق**. الشرط `_rm ?` وحده كان يكتب
     // `risk` بمفاتيح undefined، فيطبع تقرير المراجعة جدولاً كل خاناته «—»
     // بلا سبب — وهو نقيض غرض الحدّ نفسه (م.20: يُعلَن ولا يُقدَّر بصمت).
@@ -623,17 +636,9 @@ function _computeRiskMetrics() {
   const totalGrowth = pts[pts.length - 1].idx / pts[0].idx;
   const annReturn   = shortSpan ? (totalGrowth - 1) : Math.pow(totalGrowth, 1 / years) - 1;
 
-  // تذبذب الفترة (عيّنة) وتذبذب الهبوط (مقابل MAR=0)
-  const mean   = rets.reduce((s, r) => s + r, 0) / rets.length;
-  const varSmp = rets.reduce((s, r) => s + (r - mean) ** 2, 0) / (rets.length - 1);
-  const volP   = Math.sqrt(Math.max(0, varSmp));
-  const downSq = rets.reduce((s, r) => s + (r < 0 ? r * r : 0), 0) / rets.length;
-  const ddP    = Math.sqrt(Math.max(0, downSq));
-
-  // فترة قصيرة: تذبذب على مدى الفترة كلها (√عدد الفترات) بدل التسنية بـ √(فترات/سنة)
-  const annVol      = shortSpan ? volP * Math.sqrt(rets.length) : volP * Math.sqrt(periodsPerYear);
-  const annDownside = shortSpan ? ddP  * Math.sqrt(rets.length) : ddP  * Math.sqrt(periodsPerYear);
-  const excess      = annReturn - (shortSpan ? RISK_FREE_RATE * years : RISK_FREE_RATE);
+  const rf = shortSpan ? (1 + RISK_FREE_RATE) ** years - 1 : RISK_FREE_RATE;
+  const ratios = FinancialEngine.riskRatios(annReturn, rets, shortSpan ? rets.length : periodsPerYear, rf);
+  if (!ratios) return null;
 
   // دقّة تقدير التقلّب نفسه — تُعرض بجانبه بدل ادّعاء رقم قاطع
   const volRelSE = 1 / Math.sqrt(2 * (rets.length - 1));
@@ -642,9 +647,8 @@ function _computeRiskMetrics() {
     nReturns: rets.length,
     nSnaps: sortedSnaps.length,   // بعد إزالة التكرارات — لشارة النضج
     shortSpan, volRelSE,
-    annReturn, annVol, annDownside,
-    sharpe:  annVol      > 1e-9 ? excess / annVol      : null,
-    sortino: annDownside > 1e-9 ? excess / annDownside : null,
+    annReturn, annVol: ratios.volatility, annDownside: ratios.downside,
+    sharpe: ratios.sharpe, sortino: ratios.sortino,
   };
 }
 
@@ -2648,40 +2652,11 @@ function _returnsData() {
   // ويُعلَن عددُه. إدخال رأس المال في المقام وإخراج الأصل منه كسرٌ لتعريف
   // IRR نفسه، لا نقصُ دقّة.
   // ══════════════════════════════════════════════════════════════════
-  const _openPos  = getPositionData().open || [];
-  const _pricedTk = new Set(_openPos.filter(p => p.marketValue != null).map(p => p.ticker));
-  const _unpriced = _openPos.filter(p => p.marketValue == null).map(p => p.ticker);
-  const _inXirr   = (tk) => _pricedTk.has(tk) || !_openPos.some(p => p.ticker === tk);
-
-  const flows = [];
-  (_tx || []).forEach(t => {
-    if (!t.date || !_inXirr(t.ticker)) return;
-    if (t.type === 'buy')       flows.push({ date: parseDateLocal(t.date), amount: -(+t.total || 0) });
-    else if (t.type === 'sell') flows.push({ date: parseDateLocal(t.date), amount:  (+t.total || 0) });
-  });
-  // `dividendFlowDate` هي التعريف الواحد لتاريخ التوزيعة داخل XIRR عبر المشروع
-  // (utils.js): قراءة محلية، واحتياطي أول الشهر من سنة/شهر، وإسقاط المُعلَن
-  // بتاريخ صرفٍ قادم لم يُستلَم. كتابةُ منطقٍ موازٍ هنا تعني رقمين لسؤال واحد.
-  const _now = new Date();
-  (_divs || []).forEach(d => {
-    if (!_inXirr(d.ticker)) return;
-    const dt = dividendFlowDate(d, _now);
-    if (dt) flows.push({ date: dt, amount: +d.amount || 0 });
-  });
-  const mktValue = _openPos.reduce((a, p) => a + (+p.marketValue || 0), 0);
-  if (mktValue > 0) flows.push({ date: new Date(), amount: mktValue });
-  // ⚠️ `computeXIRR` ترجع **نسبة مئوية** (`r * 100`) لا كسراً — كما تستعملها
-  // جداول المراكز أعلاه (`p.xirr.toFixed(2) + '%'`). قسمتها هنا تُوحّد الوحدة
-  // مع TWR فيصحّ الضرب في 100 عند العرض. بلا هذا يظهر 12% رقماً هو **1202%**.
-  let xirr = null;
-  try {
-    const x = (flows.length >= 2) ? computeXIRR(flows) : null;
-    xirr = (typeof x === 'number' && isFinite(x)) ? x / 100 : null;
-  } catch (_) { xirr = null; }
+  const xirr = _portfolioReturn?.value == null ? null : _portfolioReturn.value / 100;
 
   const cov = (typeof _dailyCoverage === 'function') ? _dailyCoverage() : null;
   return { ok: true, pts, first, last, years, total, byYear, xirr, spanDays,
-           coverage: cov, series, xirrExcluded: _unpriced };
+           coverage: cov, series, xirrExcluded: [] };
 }
 
 // عائد مدى بين نقطتَي مؤشر — يُستعمل للمدى المخصّص
@@ -2965,6 +2940,8 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
     _holdings = data.holdings;
     _divs = data.dividends;
     _cf = data.cashflows;
+    _portfolioReturn = FinancialEngine.portfolioXirr({ holdings: _holdings,
+      cash: data.cashForReturn, cashflows: _cf, asOf: FinancialData.day(), solve: computeXIRR });
     _snapshots = data.snapshots;
     _priceHist = data.priceHistory;
     _positionCache = _monthlyDataCache = _entryVal = null;
@@ -2981,6 +2958,7 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
       risk: _computeRiskMetrics(),
       drawdown: sortedSnaps.length >= 2 ? drawdownData(twrMap, sortedSnaps) : null,
       riskBasis: daily ? 'الأسعار اليومية' : 'لقطات مكوّن الأسهم',
+      riskThrough: sortedSnaps.at(-1)?.date ?? null,
       dividendMetrics: renderDividendMetrics(true),
       behavioral: renderBehavioralAudit(true),
       entry: { ...entry, skippedTk: Object.fromEntries(

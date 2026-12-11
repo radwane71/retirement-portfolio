@@ -1,0 +1,26 @@
+{
+  "company_actions": [
+    {
+      "ticker": "1010", "event_key": "tadawul-1010-2026-04-06-bonus",
+      "action_type": "bonus", "effective_date": "2026-04-06", "old_shares": 3, "new_shares": 4,
+      "source_url": "https://www.saudiexchange.sa/wps/wcm/connect/a7058367-a07c-4bc7-953a-1ae574651f29/Saudi%2BExchange%2BStatistical%2BReport%2BApril%2B2026.pdf?MOD=AJPERES#page=5",
+      "observed_on": "2026-12-11", "source_updated_at": "2026-04-06T00:00:00+03:00"
+    },
+    {
+      "ticker": "1150", "event_key": "tadawul-1150-2026-04-22-bonus",
+      "action_type": "bonus", "effective_date": "2026-04-22", "old_shares": 5, "new_shares": 6,
+      "source_url": "https://www.saudiexchange.sa/wps/wcm/connect/a7058367-a07c-4bc7-953a-1ae574651f29/Saudi%2BExchange%2BStatistical%2BReport%2BApril%2B2026.pdf?MOD=AJPERES#page=5",
+      "observed_on": "2026-12-11", "source_updated_at": "2026-04-22T00:00:00+03:00"
+    }
+  ],
+  "company_dividends": [
+    {
+      "ticker": "1150", "event_key": "tadawul-announcement-96899",
+      "kind": "payment", "status": "paid", "distribution_type": "regular", "dps": 0.25,
+      "announced_on": "2026-07-21", "eligible_on": "2026-08-03", "ex_on": null, "paid_on": "2026-08-17",
+      "share_basis_on": "2026-07-21", "period_from": "2026-04-01", "period_through": "2026-06-30",
+      "source_url": "https://www.saudiexchange.sa/wps/portal/saudiexchange/newsandreports/issuer-news/issuer-announcements/issuer-announcements-details?anCat=1&anId=96899&locale=en",
+      "observed_on": "2026-12-11", "source_updated_at": "2026-07-21T08:39:30+03:00"
+    }
+  ]
+}

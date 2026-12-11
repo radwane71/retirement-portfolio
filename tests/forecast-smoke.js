@@ -58,11 +58,21 @@ const SETTINGS = {
   retirement_goal_v1: { monthly: 6000, swr: 4, target_year: 2045 },
   forecast_plans_v1: [],
 };
+TABLES.company_dividends = ['2222', '1120'].map(ticker => ({
+  ticker, kind: 'forward', dps: 2, verification: 'verified', period_from: iso(365), period_through: iso(-30),
+  observed_on: iso(1), share_basis_on: iso(1), source_url: 'https://www.saudiexchange.sa/example',
+  source_updated_at: '2026-01-01T00:00:00Z',
+}));
+TABLES.company_financial_coverage = ['2222', '1120'].map(ticker => ({
+  ticker, kind: 'actions', verification: 'verified', period_from: iso(365), period_through: iso(0),
+  observed_on: iso(0), source_url: 'https://www.saudiexchange.sa/example', source_updated_at: '2026-01-01T00:00:00Z',
+}));
 
 function qb(table) {
   const res = Promise.resolve({ data: TABLES[table] || [], error: null });
   const q = { select: () => q, eq: () => q, order: () => q, limit: () => q, in: () => q,
     gte: () => q, lte: () => q, single: () => res, maybeSingle: () => res,
+    range: (from, to) => Promise.resolve({ data: (TABLES[table] || []).slice(from, to + 1) }),
     insert: () => res, update: () => res, upsert: () => res, delete: () => q,
     then: (f, r) => res.then(f, r), catch: f => res.catch(f) };
   return q;
@@ -97,7 +107,7 @@ function load(f) {
   try { vm.runInContext(fs.readFileSync(ROOT + f, 'utf8'), ctx, { filename: f }); }
   catch (e) { errors.push('load ' + f + ': ' + e.constructor.name + ': ' + e.message); }
 }
-['js/utils.js', 'js/constitution.js', 'js/constitution-data.js'].forEach(load);
+['js/utils.js', 'js/constitution.js', 'js/constitution-data.js', 'js/financial-engine.js', 'js/financial-data.js'].forEach(load);
 ctx.requireAuth = async () => ({ id: 'u1' });
 ctx.showToast = () => {};
 ctx.loadUserSetting = async k => (k in SETTINGS ? SETTINGS[k] : null);
