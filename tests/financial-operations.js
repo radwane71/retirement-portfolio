@@ -143,6 +143,20 @@ const cases = {
     assert.equal(payload.prices['4190'], 12);
     assert.equal(visited.some(([p]) => p.includes('holdings')), false);
   },
+  'decision page Forward uses the issuer estimate and missing issuer coverage stays missing': () => {
+    const source = read('js/decision-intel.js').replaceAll('\r\n', '\n');
+    const start = source.indexOf('  const BUCKET_META');
+    const end = source.indexOf('\n  }\n', source.indexOf('function computeIncome(')) + '\n  }\n'.length;
+    const rows = [{ ticker: '1010', shares: 100, sustain: { reason: 'fixture' } }];
+    const financial = E.calculate({ ...input, companyDividends: [payment, { ...plan, dps: 2 }],
+      dividends: [{ ticker: '1010', date: '2026-06-01', amount: 100 }] });
+    const ctx = { D: { dataQuality: {}, divByTicker: { '1010': [{ amount: 100 }] } }, financial };
+    const computeIncome = vm.runInNewContext(source.slice(start, end) + '\ncomputeIncome', ctx);
+    assert.equal(computeIncome(rows).total, 200);
+    assert.equal(computeIncome(rows).rows[0].fwd.income, 200);
+    ctx.financial = E.calculate({ ...input, companyDividends: [payment] });
+    assert.equal(computeIncome(rows).total, null);
+  },
 };
 (async () => {
   let failed = 0;

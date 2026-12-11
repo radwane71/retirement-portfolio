@@ -136,6 +136,7 @@ const VAL_STALE_DAYS = 180; // آخر تقييم أقدم من 6 أشهر = قد
 const REVIEW_CYCLE_DAYS = CYCLE_DAYS; // المصدر الوحيد: constitution.js
 let engineCfg    = {}; // ticker → مدخلات المحرّك اليدوية (استدامة/قيادي/نوع/عادلة يدوية)
 let decisionDataQuality = null;
+let decisionFinancialInput = null;
 let decisionWeights = null;
 let decisionBook = null;
 let _results     = []; // مخرجات التقييم لكل سهم (للتصدير)
@@ -1045,7 +1046,7 @@ async function loadAll() {
     supabaseClient.from('portfolio_tasks')
       .select('ticker, type, accumulate_at, target_price, trim_from, trim_to, liquidate_above, status, updated_at, created_at')
       .eq('status', 'active').order('updated_at', { ascending: false }),
-    supabaseClient.from('dividends').select('ticker, amount, date').eq('is_archived', false),
+    FinancialData.portfolioTable(supabaseClient, 'dividends'),
     loadUserSetting(ENGINE_VAL_KEY),
     FinancialData.portfolioTable(supabaseClient, 'transactions'),
     // دفتر المراجعة — لعرض آخر مراجعة لكل سهم داخل التقرير وحساب استحقاق الدورة (§5)
@@ -1087,6 +1088,7 @@ function prepareDecisionData({
 
   holdings = rH.data || [];
   decisionDataQuality = null;
+  decisionFinancialInput = null;
   decisionWeights = null;
   decisionBook = null;
   stockTargets = {};
@@ -1226,6 +1228,7 @@ function prepareDecisionData({
           age <= VAL_STALE_DAYS && !saved.unreliable ? saved.original : null }];
     }));
     decisionDataQuality = FinancialData.decisionInputs(holdings, issuerSources, eligibility);
+    decisionFinancialInput = { holdings, transactions: rTx.data, dividends: rDiv.data, issuerSources };
   }
   // فحص قاعدة التثبيت: القيمة العادلة ارتفعت، هل ارتفعت الأرباح/FCF/التوزيع فعلاً معها؟
   Object.keys(valByTicker).forEach(tk => {
@@ -1386,7 +1389,7 @@ function runEngine() {
     window.DecisionIntel.boot({
       holdings, results: _results, totalValue, thresholds,
       txByTicker, divByTicker, valByTicker, engineCfg,
-      incomeGoalMonthly, sharesAt: sharesAtDateOf,
+      incomeGoalMonthly, financialInput: decisionFinancialInput, dataQuality: decisionDataQuality,
     });
   }
 }
