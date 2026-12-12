@@ -5000,6 +5000,22 @@ async function exportMonthlyReviewMD() {
         noteMissing('أساسيات الشركات (stock_fundamentals_v1)', 'فارغة — تصنيف التوزيعات يعتمد على سجل ملكيتك وحده بدل تاريخ سياسة الشركة.');
       }
 
+      if (typeof IssuerReference !== 'undefined') {
+        try {
+          const evidence = await IssuerReference.load();
+          h3('بيانات الشركات من الإفصاحات والتقارير المالية');
+          const values = Object.values(evidence.statements).flat();
+          p(mdTable(['الشركة','البند','الفترة','حتى','القيمة','الوحدة','المصدر'], values.map(r =>
+            [r.ticker, r.field, r.window, r.period_end, r.value, r.unit, `[القائمة · ص ${r.page}](${r.source_url})`])));
+          p(mdTable(['الشركة','توزيع للسهم','الحالة','الأحقية','الدفع المعلن','المصدر'], evidence.payments.map(r =>
+            [r.ticker, r.dps, r.status === 'paid' ? 'مدفوع' : 'معلن', r.eligible, r.paid, `[الإفصاح](${r.source})`])));
+          p(mdTable(['الشركة','النوع','السريان','الأسهم قبل','الأسهم بعد','المصدر'], evidence.actions.map(r =>
+            [r.ticker, r.type === 'bonus' ? 'منحة' : 'تجزئة', r.effective, r.oldShares, r.newShares, `[الإفصاح](${r.source})`])));
+        } catch (error) {
+          noteMissing('مراجع الشركات المالية', String(error.message || error));
+        }
+      }
+
       // ③ مرصد السعر
       h3('39.3 مرصد السعر وكشف التجزئة (price_watch_v1)');
       const _pw = (await syncedGet('price_watch_v1', {})) || {};
