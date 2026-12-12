@@ -188,7 +188,17 @@
     .outlook-table th { font-size: .8rem; }
     .outlook-table td { font-size: .9rem; font-variant-numeric: tabular-nums; }
     .outlook-table td small { display: block; color: var(--text-muted); margin-top: .15rem; }
-    .outlook-result { display: inline-block; border-radius: .35rem; padding: .2rem .4rem; font-weight: 700; white-space: nowrap; }
+    .outlook-controls { display:flex; flex-wrap:wrap; gap:1rem; }
+    .outlook-controls label { display:grid; gap:.35rem; flex:1 1 13rem; }
+    .outlook-periods { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 15.5rem),1fr)); gap:.85rem; margin:1rem 0; }
+    .outlook-period { background:var(--bg-2); border:1px solid var(--border); border-radius:var(--radius); padding:1rem; }
+    .outlook-period h3 { margin:0; font-size:1.05rem; }
+    .outlook-odds { margin:.8rem 0; font-size:.96rem; }
+    .outlook-odds strong { display:inline-block; padding:.13rem .32rem; border-radius:.3rem; }
+    .outlook-figures { margin:0; font-variant-numeric:tabular-nums; }
+    .outlook-figures dt { color:var(--text-2); font-size:.84rem; margin-top:.8rem; }
+    .outlook-figures dd { margin:0; font-weight:700; line-height:1.7; }
+    .outlook-figures .outlook-gain, .outlook-figures .outlook-loss { background:none; }
     .outlook-gain { color: var(--success, #3fb950); background: rgba(63,185,80,.13); }
     .outlook-loss { color: var(--danger, #f85149); background: rgba(248,81,73,.13); }
     .outlook-flat { color: var(--text-muted); }
@@ -494,17 +504,26 @@
     <div class="page-header">
       <div class="page-header-text">
         <h1>🔮 الرؤية المستقبلية</h1>
-        <p>محاكاة ثلاثة سيناريوهات مستندة إلى أدائك التاريخي الفعلي — أداة حسابية شخصية بحتة</p>
+        <p>شوف أثر الضخ على محفظتك بعد 5 و10 و15 سنة.</p>
       </div>
     </div>
 
     <!-- ── Historical snapshot ── -->
     <section class="card" aria-labelledby="historical-outlook-title">
       <div class="section-header">
-        <h2 class="section-title" id="historical-outlook-title">نظرة سريعة بعد 5 و10 سنوات</h2>
+        <h2 class="section-title" id="historical-outlook-title">نظرة سريعة بعد 5 و10 و15 سنة</h2>
       </div>
-      <label for="outlook-monthly">الضخ الشهري للفترة الأولى (ر.س)</label>
-      <input id="outlook-monthly" type="number" min="0" step="any" inputmode="decimal" onchange="setOutlookMonthly(this)">
+      <div class="outlook-controls">
+        <label for="outlook-monthly">الضخ الشهري لهذه النظرة (ر.س)
+          <input id="outlook-monthly" class="form-control" type="number" min="0" step="any" inputmode="decimal" onchange="setOutlookMonthly(this)">
+        </label>
+        <label for="outlook-dca-mode">طريقة الضخ
+          <select class="form-control" id="outlook-dca-mode" onchange="runForecast()">
+            <option value="fixed">نفس المبلغ طوال المدة</option>
+            <option value="plan">حسب فترات خطتي</option>
+          </select>
+        </label>
+      </div>
       <div id="historical-outlook" aria-live="polite">جارٍ الحساب…</div>
     </section>
 
@@ -556,11 +575,8 @@
       <div id="scenario-prob-note" style="margin-top:10px"><!-- نسبة «أسوأ من المتحفظ» تُملأ ديناميكياً --></div>
       <details class="fold">
         <summary><span class="fold-ic">🧭</span><span>كيف تقرأ الأرقام؟</span></summary>
-        <div class="fold-body">الرقم على كل كرت = <strong>كم نافذة تاريخية من تاسي</strong> نمت بمعدّل مقارب لهذا السيناريو — عدد خام، لا «احتمال» ولا نسبة «من 10». حسبناه من <strong>فترات طويلة متداخلة</strong> (10 و15 و20 سنة) مو من سنة وحدة، لأنك تخطّط للتقاعد. عوائد تاسي في السنة الوحدة «مجنونة» (تطلع +104% أو تنزل −57%)، فما تنفع تقيس عليها نتيجة عشرين سنة.
-        <br><br>
-        📐 <strong>«المئين» على كل كرت</strong> يقول لك أين يقع معدّل السيناريو بين كل نوافذ تاسي — «المئين 60» يعني أن 60% من النوافذ نمت أبطأ منه. المئين يتحرك بسلاسة مع تغيّر محفظتك، بخلاف التصنيف بالنطاقات الذي يقفز من رقم لرقم بحركة سوقية صغيرة. وسقف سيناريو «المتفائل» مُعاير على <strong>أعلى نافذة حدثت فعلاً</strong> في تاريخ تاسي (تُحسب من البيانات، لا رقم مكتوب يدوياً).
-        <br><br>
-        🫧 <strong>ملاحظة:</strong> شلنا فقاعة 2005–2006 من نوافذ هذه البطاقة (السوق وقتها كان «منفوخ» بشكل غير طبيعي وانهار −52%، والبدء منه يشوّه الإحصاء)، بس خلّينا انهيار 2008 وكل النزولات الطبيعية الثانية محسوبة. مونتي كارلو تعامل 2005 بشكل مختلف عمداً — الشرح داخل بطاقتها.</div>
+        <div class="fold-body">كل بطاقة تعرض قيمة محفظتك عند معدل نمو سعري مفترض وثابت، وبالضخ المحدد في خطتك أدناه.
+        «المتحفظ» يفترض نمواً أبطأ، وقد يعطي السوق نتيجة أقل. نسب الربح والخسارة في النظرة السريعة تأتي من تجارب تاريخية متعددة.</div>
       </details>
     </div>
 
@@ -897,6 +913,6 @@
   <script src="js/tadawul-data.js?v=20260826b"></script>
   <script src="js/declutter.js?v=20260827a"></script>
   <script src="js/navtoggle.js?v=20260826b"></script>
-  <script src="js/forecast.js?v=20261204-review"></script>
+  <script src="js/forecast.js?v=20261212-clear-outlook"></script>
 </body>
 </html>

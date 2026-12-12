@@ -154,24 +154,63 @@ const body = id => (els.get(id) || {})._html || '';
       reinvestDividends: false, adjustInflation: false, inflationRate: 0 };
     ctx.renderHistoricalOutlook({ historicalPriceReturn: 0, marketBenchmark: 0.1, yearsActive: 2 }, settings, 0.04);
     const view = body('historical-outlook');
-    t('بطاقة المقارنة تعرض معالم 5 و10 سنوات حتى عند اختيار أفق 5', /5 سنوات/.test(view) && /10 سنوات/.test(view));
+    t('النظرة تعرض 5 و10 و15 سنة حتى عند اختيار أفق 5', /5 سنوات/.test(view) && /10 سنوات/.test(view) && /15 سنة/.test(view));
     t('تستخدم أداءين مختلفين مع دخل توزيعات شهري متسق',
       view.includes(new Intl.NumberFormat('ar-SA').format(100000))
       && view.includes(new Intl.NumberFormat('ar-SA').format(Math.round(100000 * 1.1 ** 10)))
       && view.includes('توزيع شهري'));
     t('البطاقة توضّح عند إيقاف الضخ وإعادة الاستثمار', view.includes('بدون ضخ شهري')
-      && view.includes('لا تُعاد استثمارها') && view.includes('عائد التوزيع الابتدائي للمسارين 4.00%'));
+      && view.includes('تُستلم نقدًا') && view.includes('وعائده عند البداية 4.00%'));
     ctx.renderHistoricalOutlook({ historicalPriceReturn: 0, marketBenchmark: 0.1 },
       { ...settings, lumpSum: 2000, dcaPeriods: [{ amount: 8000, years: 5 }], reinvestDividends: true,
         adjustInflation: true, inflationRate: 0.025 }, 0.04);
     const configured = body('historical-outlook');
     t('البطاقة تشرح مبلغ الضخ والدفعة الفورية والتضخم',
-      configured.includes(new Intl.NumberFormat('ar-SA').format(8000))
+      configured.includes('ضخ جديد') && configured.includes('180 شهرًا')
       && configured.includes(new Intl.NumberFormat('ar-SA').format(2000))
       && configured.includes('تضخم 2.50%'));
     ctx.renderHistoricalOutlook({ historicalPriceReturn: null, marketBenchmark: 0.1 }, settings, 0.04);
-    t('غياب تاريخ المحفظة يترك مسار تاسي متاحاً', body('historical-outlook').includes('بيانات غير كافية')
+    t('غياب تاريخ المحفظة يترك مسار تاسي متاحاً', body('historical-outlook').includes('سجل الأسعار غير كافٍ')
       && body('historical-outlook').includes(new Intl.NumberFormat('ar-SA').format(Math.round(100000 * 1.1 ** 10))));
+  }
+
+  {
+    const params = { startValue: 100000, lumpSum: 20000, adjustInflation: false, inflationRate: 0 };
+    const phase = { dca: new Array(180).fill(8000), reinvest: new Array(180).fill(1) };
+    const nil = ctx.simulateOutlook(params, phase, 0, 0, new Array(15).fill(0));
+    t('مسار سعري صفري يساوي رأس المال بعد 5 و10 و15 سنة',
+      nil.every((r, i) => r.comparable === [600000, 1080000, 1560000][i]
+        && r.outcome.loss === 0 && r.outcome.gain === 0 && r.outcome.flat === 10000));
+    const up = ctx.simulateOutlook(params, phase, 0, 0, new Array(15).fill(0.12));
+    const m = 1.12 ** (1 / 12) - 1;
+    t('ربح المحاكاة يطابق معادلة الدفعات آخر الشهر المحسوبة خارج المحرك',
+      up.every(r => Math.abs(r.outcome.median.value -
+        (120000 * 1.12 ** r.years + 8000 * (1.12 ** r.years - 1) / m)) < 0.001
+        && r.outcome.gain === 10000 && r.outcome.loss === 0));
+    const down = ctx.simulateOutlook({ ...params, startValue: 100, lumpSum: 0 },
+      { dca: new Array(180).fill(0), reinvest: phase.reinvest }, 0, 0, new Array(15).fill(-0.10));
+    t('سوق يهبط 10% سنوياً يعطي قيمة نهاية 59.049 بعد خمس سنوات من 100 ريال',
+      Math.abs(down[0].outcome.median.value - 59.049) < 0.00001 && down[0].outcome.loss === 10000);
+    const inflation = ctx.outlookCapital([120, 240], 100, 50, 0.12);
+    t('رأس المال الحقيقي يخصم كل دفعة في شهرها ويُبقي مبلغ التحويلات الاسمي',
+      inflation.contributed === 360 && Math.abs(inflation.comparable - 504.3814433703211) < 0.00001);
+    const counts = ctx.summarizeOutlook([80, 90, 100, 110, 130], 100);
+    t('تكرار الربح والخسارة مستقل عن حدود النطاق',
+      counts.gain === 2 && counts.loss === 2 && counts.flat === 1 && counts.lower.delta === -20 && counts.upper.delta === 30);
+    t('انعدام رأس المال لا ينتج نسب ربح أو خسارة',
+      ctx.simulateOutlook({ ...params, startValue: 0, lumpSum: 0 },
+        { ...phase, dca: new Array(180).fill(0) }, 0, 0, new Array(15).fill(0)).every(r => r.outcome === null));
+    const cash = ctx._simulateMcPath([0], {
+      startValue: 100, lumpSum: 0, horizonYears: 1, divYield: 0.02, dividendYieldLimit: 0.02,
+      schedule: new Array(12).fill(0), reinvestByMonth: new Array(12).fill(0), divRisk: 0,
+    });
+    t('التوزيعات المصروفة تُحسب مرة واحدة ونعزلها عن قيمة المحفظة',
+      cash.atRetirement === 100 && Math.abs(cash.cashDividends - 2) < 0.00001);
+    const control = getEl('inp-current-value');
+    const beforeValue = control.value;
+    control.value = '0';
+    t('الصفر المدخل في قيمة البداية يبقى صفراً', ctx.forecastStartValue(100000) === 0);
+    control.value = beforeValue;
   }
 
   // عرض المخرَجات للفحص اليدوي: DUMP=1 node tests/forecast-smoke.js

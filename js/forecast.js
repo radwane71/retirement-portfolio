@@ -29,8 +29,7 @@ function _tasiLossShareTxt() {
 // 📊 مقارنة السيناريوهات بتاريخ تاسي
 // لا نستخدم عوائد السنة الواحدة (تتأرجح −57% ↔ +104%) بل عوائد الفترات الطويلة
 // المتداخلة (10/15/20 سنة) لأنها الأنسب لإسقاط تقاعدي طويل المدى.
-// المصدر: آخر إغلاق أسبوعي ضمن كل سنة من بيانات تاسي التاريخية (Investing.com)
-// — تم التحقق منها مقابل ملف الأسعار الأسبوعية الكامل 2000-2026.
+// المصدر: إغلاقات السنة من تقارير السوق السعودية الإحصائية السنوية.
 // ══════════════════════════════════════════════════════════════════════
 // أول سنة في وعاء العوائد — تُقرأ منها حالة الكسر الهيكلي بدل كتابتها نصّاً
 const TASI_POOL_FROM_YEAR = 2004;
@@ -316,8 +315,7 @@ function personalPerfWeight(cwYears) {
   return Math.min(PERF_BLEND_MAX_W, n / (n + PERF_BLEND_K));
 }
 
-// وصف كل سيناريو يُبنى ديناميكياً من معدّله المحسوب فعلاً (انظر _scenarioDesc)
-// — لا نصوص ثابتة تقول «~7%» بينما المعروض 12%.
+// بطاقات السيناريو تستخدم معدلات الإسقاط المحسوبة لكل نسخة من الخطة.
 const SCENARIO_META = [
   { key:'conservative', name:'متحفظ',    emoji:'🛡️', cls:'sc-conservative', color:'#8b949e' },
   { key:'base',         name:'معتدل',    emoji:'📊', cls:'sc-base',         color:'#3fb950' },
@@ -342,21 +340,6 @@ const SCENARIO_META = [
 function effectiveTotalRate(capRate, divRate) {
   const c = +capRate || 0, d = +divRate || 0;
   return (1 + c) * Math.pow(1 + d / 12, 12) - 1;
-}
-
-function _scenarioDesc(key, sc, occ, i) {
-  if (!sc) return '';
-  const cap = pct(sc.capRate), div = pct(sc.divRate), tot = pct(effectiveTotalRate(sc.capRate, sc.divRate));
-  const perc = occ?.percentiles?.[i];
-  const percTxt = perc != null ? ` — يقع في المئين ${perc} من نوافذ تاسي الطويلة` : '';
-  if (key === 'conservative')
-    return `الطرف المنخفض للسوق (ارتداد للمتوسط): نمو سعري ${cap} + توزيعات ${div} = ${tot} إجمالاً${percTxt}. ليس سيناريو خسارة.`;
-  if (key === 'optimistic') {
-    const bound = _scenarios[1] && Math.abs(sc.capRate - _scenarios[1].capRate) < 1e-9;
-    return `نمو سعري ${cap} + توزيعات ${div} = ${tot} إجمالاً${percTxt}. سقف النوافذ التاريخية يخص النمو السعري وحده.`
-      + (bound ? ' ⚠️ لاحظ: نموّك الأساسي بلغ أو تجاوز أعلى نافذة في تاريخ تاسي، فلا مجال لسيناريو أعلى مُسنَد بالتاريخ.' : '');
-  }
-  return `الأساس معيار تاسي ${pct(MARKET_CAP_BENCHMARK)} مُعدَّلاً بوزن صغير من أدائك الشخصي: نمو سعري ${cap} + توزيعات ${div} = ${tot} إجمالاً${percTxt}.`;
 }
 
 // ذروة فقاعة 2005-2006 تُستبعَد كنقطة دخول: مستوى نهاية 2005 (16,712) مضخّم
@@ -1145,119 +1128,185 @@ function computeGoalYear(snapshots, goalType, goalAmount, inflRate = 0) {
 }
 
 // ── Run forecast ───────────────────────────────────────────────────────
+const OUTLOOK_YEARS = [5, 10, 15];
+const OUTLOOK_RUNS = 10000;
+const OUTLOOK_YIELD_CAP = 0.15;
+let _outlookMonthly = null;
+
+function forecastStartValue(fallback) {
+  const entered = parseFloat(document.getElementById('inp-current-value')?.value);
+  return Number.isFinite(entered) && entered >= 0 ? entered : (fallback || 0);
+}
+
 function setOutlookMonthly(input) {
-  const amount = input.value === "" ? 0 : input.valueAsNumber;
+  const amount = input.valueAsNumber;
   if (!Number.isFinite(amount) || amount < 0) { input.reportValidity(); return; }
-  const firstAmount = document.querySelector('.dca-period-row .dca-amount');
-  if (firstAmount) firstAmount.value = String(amount);
-  else if (amount > 0) addDcaPeriod(amount, 5);
-  updateDcaBar();
+  _outlookMonthly = amount;
   runForecast();
 }
 
+function outlookCapital(schedule, startValue, lumpSum, inflation) {
+  const contributed = schedule.reduce((sum, payment) => sum + payment, 0);
+  const comparable = schedule.reduce((sum, payment, i) =>
+    sum + payment / (1 + inflation) ** ((i + 1) / 12), startValue + lumpSum);
+  return { contributed, comparable, paidMonths: schedule.filter(amount => amount > 0).length };
+}
+
+function summarizeOutlook(totals, capital) {
+  const amounts = totals.slice().sort((a, b) => a - b);
+  let gain = 0, loss = 0;
+  // A difference smaller than half a halala is indistinguishable from breakeven.
+  for (const amount of amounts) {
+    const difference = amount - capital;
+    if (difference >= 0.005) gain++;
+    else if (difference <= -0.005) loss++;
+  }
+  const endpoint = p => {
+    const value = _percentile(amounts, p);
+    const delta = value - capital;
+    return { value, delta, ratio: delta / capital };
+  };
+  return { gain, loss, flat: amounts.length - gain - loss, count: amounts.length,
+    lower: endpoint(10), median: endpoint(50), upper: endpoint(90) };
+}
+
+function simulateOutlook(params, phase, divYield, divRisk, annualReturns = _tasiAnnualReturns()) {
+  const horizon = OUTLOOK_YEARS.at(-1);
+  const inflation = params.adjustInflation ? params.inflationRate : 0;
+  // Use the index's observed price changes without shifting them to a chosen growth rate.
+  // The same sampled history prefix is used for each horizon.
+  if (annualReturns.length < horizon || annualReturns.some(r => !Number.isFinite(r) || r <= -1)) return [];
+  const random = _mulberry32(_hashSeed('tasi-quick-outlook-v2'));
+  const samples = Array.from({ length: OUTLOOK_RUNS }, () => _blockBootstrap(annualReturns, horizon, random, MC_BLOCK_YEARS));
+  const yieldLimit = Math.max(divYield, OUTLOOK_YIELD_CAP);
+  return OUTLOOK_YEARS.map(years => {
+    const schedule = phase.dca.slice(0, years * 12);
+    const capital = outlookCapital(schedule, params.startValue, params.lumpSum, inflation);
+    if (!(capital.comparable > 0)) return { years, ...capital, outcome: null };
+    const cfg = { ...params, horizonYears: years, schedule, wd: null,
+      reinvestByMonth: phase.reinvest, divYield, divRisk, dividendYieldLimit: yieldLimit, realCashInflation: inflation };
+    const evaluate = returns => {
+      const result = _simulateMcPath(returns, cfg);
+      return result.atRetirement / (1 + inflation) ** years + result.cashDividends;
+    };
+    const totals = samples.map(evaluate);
+    const historical = Array.from({ length: annualReturns.length - years + 1 },
+      (_, i) => evaluate(annualReturns.slice(i, i + years)));
+    return { years, ...capital,
+      outcome: summarizeOutlook(totals, capital.comparable),
+      historical: summarizeOutlook(historical, capital.comparable) };
+  });
+}
+
+function outlookShare(count, total) {
+  const share = count / total * 100;
+  if (share > 0 && share < 0.5) return 'أقل من 1%';
+  if (share >= 99.5 && share < 100) return 'أكثر من 99%';
+  return Math.round(share) + '%';
+}
+
+function outlookNet({ delta, ratio }) {
+  if (Math.abs(delta) < 0.005) return '<span class="outlook-flat">تعادل</span>';
+  const state = delta > 0 ? 'gain' : 'loss';
+  const name = delta > 0 ? 'ربح' : 'خسارة';
+  const percentage = Math.abs(ratio) < 0.001 ? 'أقل من 0.1%' : (Math.abs(ratio) * 100).toFixed(1) + '%';
+  return `<span class="outlook-${state}">${name} ${fmt(Math.abs(delta))} (${percentage})</span>`;
+}
+
 function renderHistoricalOutlook(hist, params, divRate) {
-  const input = document.getElementById('outlook-monthly');
-  if (input) input.value = document.querySelector('.dca-period-row .dca-amount')?.value || '0';
   const el = document.getElementById('historical-outlook');
   if (!el) return;
+  const input = document.getElementById('outlook-monthly');
+  const mode = document.getElementById('outlook-dca-mode')?.value;
+  const usePlan = mode === 'plan';
+  const monthly = _outlookMonthly ?? params.dcaPeriods?.[0]?.amount ?? 0;
+  if (input) { input.value = String(monthly); input.disabled = usePlan; }
+  const horizonYears = OUTLOOK_YEARS.at(-1);
+  const periods = usePlan ? (params.dcaPeriods || []) : [{ amount: monthly, years: horizonYears }];
+  const outlookParams = { ...params, horizonYears, dcaSchedule: buildDcaSchedule(periods, horizonYears * 12) };
+  const phase = buildPhaseSchedules(horizonYears * 12, params.reinvestDividends, outlookParams.dcaSchedule);
+  const sensitivity = parseFloat(document.getElementById('inp-div-risk')?.value);
+  const divRisk = Number.isFinite(sensitivity) ? sensitivity : 0.35;
+  const results = simulateOutlook(outlookParams, phase, divRate, divRisk);
+  const hasCashDivs = divRate > 0 && phase.reinvest.some(share => share < 1);
+  const resultLabel = hasCashDivs ? 'قيمة الأسهم + التوزيعات المستلمة' : 'قيمة المحفظة بنهاية المدة';
+  const basis = params.adjustInflation ? `بقوة شراء اليوم · تضخم ${pct(params.inflationRate)}` : 'بالريال الاسمي';
+  const reinvestment = !phase.reinvest.some(Boolean) ? 'تُستلم نقدًا'
+    : phase.reinvest.every(share => share === 1) ? 'تُعاد استثمارها بالكامل'
+    : 'تُعاد استثمارها حسب مرحلة الخطة';
+  const start = phase.dca.findIndex(amount => amount > 0);
+  const now = new Date();
+  const firstPayment = start < 0 ? '' : new Intl.DateTimeFormat('ar-SA-u-ca-gregory', { month: 'long', year: 'numeric' })
+    .format(new Date(now.getFullYear(), now.getMonth() + start + 1, 1));
+  const yearsLabel = years => years === 15 ? '15 سنة' : `${years} سنوات`;
+  const cards = results.map(({ years, contributed, comparable, paidMonths, outcome }) => {
+    const cash = paidMonths ? `ضخ جديد ${fmt(contributed)} خلال ${paidMonths} شهرًا` : 'بدون ضخ شهري';
+    if (!outcome) return `<article class="outlook-period"><h3>بعد ${yearsLabel(years)}</h3><p>أدخل قيمة بداية أو مبلغ ضخ لعرض النتائج.</p></article>`;
+    return `<article class="outlook-period">
+      <h3>بعد ${yearsLabel(years)}</h3>
+      <p class="outlook-note">${cash}<br>رأس المال للمقارنة ${fmt(comparable)}</p>
+      <p class="outlook-odds"><strong class="outlook-gain">${outlookShare(outcome.gain, outcome.count)} من التجارب ربحت</strong>
+        <strong class="outlook-loss">${outlookShare(outcome.loss, outcome.count)} خسرت</strong>${outcome.flat ? ` · ${outlookShare(outcome.flat, outcome.count)} تعادل` : ''}</p>
+      <dl class="outlook-figures">
+        <dt>النتيجة الوسطى</dt><dd>${outlookNet(outcome.median)}</dd>
+        <dt>نطاق الربح أو الخسارة في 80% الوسطى</dt>
+        <dd>من ${outlookNet(outcome.lower)} إلى ${outlookNet(outcome.upper)}</dd>
+        <dt>${resultLabel} في النطاق نفسه</dt><dd>${fmt(outcome.lower.value)} إلى ${fmt(outcome.upper.value)}</dd>
+      </dl>
+    </article>`;
+  }).join('');
 
-  const years = [5, 10];
-  const horizonYears = years[years.length - 1];
-  const outlookParams = {
-    ...params,
-    horizonYears,
-    dcaSchedule: buildDcaSchedule(params.dcaPeriods, horizonYears * 12),
-  };
-  const divGrowth = (typeof DIV_GROWTH_WEIGHTED === 'number') ? DIV_GROWTH_WEIGHTED : 0.0276;
+  const divGrowth = typeof DIV_GROWTH_WEIGHTED === 'number' ? DIV_GROWTH_WEIGHTED : 0.0276;
   const project = capRate => Number.isFinite(capRate) && capRate > -1
-    ? projectScenario({ capRate, divRate, divGrowth }, outlookParams)
-    : null;
+    ? projectScenario({ capRate, divRate, divGrowth }, outlookParams) : null;
   const personal = project(hist.historicalPriceReturn);
   const tasi = project(hist.marketBenchmark);
   const cell = snapshot => {
-    if (!snapshot) return '<td>بيانات غير كافية</td>';
+    if (!snapshot) return '<td>سجل الأسعار غير كافٍ</td>';
     const value = params.adjustInflation ? snapshot.realValue : snapshot.value;
     const income = params.adjustInflation ? snapshot.monthlyIncomeReal : snapshot.monthlyIncome;
-    return `<td><strong>${fmt(value)}</strong><small>${fmt(income)} توزيع شهري</small></td>`;
+    return `<td>${fmt(value)}<small>${fmt(income)} توزيع شهري تقديري</small></td>`;
   };
-  const rows = years.map(year => `<tr><th scope="row">${year} سنوات</th>
-    ${cell(personal?.[year])}${cell(tasi?.[year])}</tr>`).join('');
-  const phase = buildPhaseSchedules(horizonYears * 12, params.reinvestDividends, outlookParams.dcaSchedule);
-  const contributions = [];
-  phase.dca.forEach((amount, month) => {
-    if (amount <= 0) return;
-    const last = contributions[contributions.length - 1];
-    if (last && last.amount === amount && last.start + last.months === month) {
-      last.months++;
-    } else {
-      contributions.push({ amount, start: month, months: 1 });
-    }
-  });
-  const today = new Date();
-  const monthLabel = new Intl.DateTimeFormat('ar-SA-u-ca-gregory', { month: 'long', year: 'numeric' });
-  const deposit = contributions.map(({ amount, start, months }) =>
-    `${fmt(amount)} شهريًا × ${months} شهر (من ${monthLabel.format(new Date(today.getFullYear(), today.getMonth() + start + 1, 1))})`
-  ).join('، ') || 'بدون ضخ شهري';
-  const basis = params.adjustInflation ? `بقوة شراء اليوم (تضخم ${pct(params.inflationRate)})` : "بالريال الاسمي";
-  const shortHistory = personal && hist.yearsActive < 3 ? " · سجل المحفظة قصير" : "";
-  const reinvestment = !phase.reinvest.some(Boolean) ? "لا تُعاد استثمارها"
-    : phase.reinvest.every(share => share === 1) ? "تُعاد بالكامل"
-    : "تُعاد حسب مرحلة الخطة";
-  el.innerHTML = `<p class="outlook-note"><strong>الضخ</strong> ${deposit}<br>
-    <strong>دفعة فورية</strong> ${params.lumpSum > 0 ? fmt(params.lumpSum) : "لا توجد"}
-    · <strong>التوزيعات</strong> ${reinvestment}</p>
-  <table class="outlook-table" aria-labelledby="historical-outlook-title">
-    <thead><tr><th scope="col">بعد</th>
-      <th scope="col">أداء محفظتك${personal ? ` <small>(${pct(hist.historicalPriceReturn)} سعريًا/سنة)</small>` : ""}</th>
-      <th scope="col">أداء تاسي${tasi ? ` <small>(${pct(hist.marketBenchmark)} سعريًا/سنة)</small>` : ""}</th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table>
-  <p class="outlook-note text-muted">${basis} · عائد التوزيع الابتدائي للمسارين ${pct(divRate)}${shortHistory}<br>
-    التوزيع الشهري متوسط تقديري عند نهاية المدة.</p>
-  ${historicalOutlookRisk(hist, outlookParams, phase, divRate)}`;
-}
-
-function historicalOutlookRisk(hist, params, phase, divYield) {
-  const pathCount = 2000;
-  const inflation = params.adjustInflation ? params.inflationRate : 0;
-  const divRisk = Number(document.getElementById('inp-div-risk')?.value ?? 0.35);
-  const pool = _recenterReturns(_tasiAnnualReturns(), hist.blendedCapGrowth ?? hist.marketBenchmark);
-  const random = _mulberry32(_hashSeed("historical-outlook-risk"));
-  const samples = Array.from({ length: pathCount }, () => _blockBootstrap(pool, 10, random, MC_BLOCK_YEARS));
-  const rows = [5, 10].map(years => {
-    const schedule = phase.dca.slice(0, years * 12);
-    const contributed = schedule.reduce((sum, payment, i) =>
-      sum + payment / (1 + inflation) ** ((i + 1) / 12), params.startValue + params.lumpSum);
-    if (!(contributed > 0)) return `<tr><th scope="row">${years} سنوات</th><td colspan="4">لا يوجد رأس مال للمقارنة</td></tr>`;
-    const cfg = { ...params, horizonYears: years, schedule, reinvestByMonth: phase.reinvest,
-      divYield, divRisk, realCashInflation: inflation };
-    const results = samples.map(path => {
-      const result = _simulateMcPath(path, cfg);
-      return (result.atRetirement / (1 + inflation) ** years + result.cashDividends - contributed) / contributed;
-    }).sort((a, b) => a - b);
-    const loss = results.filter(result => result < -1e-10).length / pathCount;
-    const signed = value => Math.abs(value) < 0.00005 ? "0%" : (value > 0 ? "+" : "") + pct(value);
-    const cells = [10, 50, 90].map(p => {
-      const value = _percentile(results, p);
-      const state = Math.abs(value) < 0.00005 ? "flat" : value > 0 ? "gain" : "loss";
-      return `<td><span class="outlook-result outlook-${state}">${signed(value)}</span></td>`;
-    }).join("");
-    return `<tr><th scope="row">${years} سنوات</th>${cells}<td><span class="outlook-result outlook-${loss > 0 ? "loss" : "flat"}">${(loss * 100).toFixed(1)}%</span></td></tr>`;
-  }).join("");
-  return `<h3 class="section-title">📊 الربح أو الخسارة مقارنةً برأس المال</h3>
-    <p class="outlook-note"><strong>80% من المسارات بين الحدّين</strong> · 10% تقريبًا دون الحد الأضعف و10% فوق الحد الأقوى.</p>
-    <div class="table-wrapper"><table class="outlook-table" aria-label="نطاق الربح والخسارة">
-    <thead><tr><th scope="col">بعد</th><th scope="col">📉 الحد الأضعف</th><th scope="col">🎯 الوسيط</th>
-    <th scope="col">📈 الحد الأقوى</th><th scope="col">⚠️ مسارات خاسرة</th></tr></thead>
-    <tbody>${rows}</tbody></table></div>
-    <p class="outlook-note text-muted">نسب تراكمية من ${pathCount.toLocaleString("ar-SA")} مسار مبني على تاريخ تاسي. الوسيط يقسم النتائج إلى نصفين. نسبة الخسارة تُحسب من جميع المسارات. تشمل النتائج التوزيعات النقدية المستلمة وهي ${params.adjustInflation ? "بقوة شراء اليوم" : "بالريال الاسمي"}.</p>`;
+  el.innerHTML = `<p class="outlook-note"><strong>قيمة البداية</strong> ${fmt(params.startValue)} ·
+    <strong>دفعة فورية</strong> ${fmt(params.lumpSum)}
+    ${firstPayment ? `· أول ضخ ${firstPayment}` : ''}<br>
+    <strong>التوزيعات</strong> ${reinvestment} · ${basis}</p>
+  <p class="outlook-note">نسب الربح والخسارة من ${OUTLOOK_RUNS.toLocaleString('en-US')} تجربة مبنية على تاريخ تاسي ${TASI_POOL_FROM_YEAR}–${TASI_POOL_TO_YEAR}.
+    تُقاس النتيجة فوق أو تحت قيمة محفظتك اليوم مضافًا إليها دفعتك الفورية والضخ. المستقبل قد يختلف عن المحاكاة.</p>
+  <div class="outlook-periods">${cards || '<p>لا يتوفر تاريخ كافٍ لحساب النطاق.</p>'}</div>
+  <details class="fold"><summary>كيف حُسبت النتائج؟</summary>
+    <div class="fold-body">
+      أخذنا عوائد تاسي السعرية السنوية كما حدثت، وسحبنا مجموعات من ${MC_BLOCK_YEARS} سنوات متتالية مع السماح بالالتفاف عند نهاية السجل. هذه تجارب من تاريخ واحد،
+      وتستعمل تاسي بديلًا لحركة أسعار محفظتك. نمو التوزيع المفترض ${pct(divGrowth)} سنويًا، وعائده عند البداية ${pct(divRate)}،
+      وحساسيته للهبوط ${pct(divRisk)}. حُدّ عائد التوزيع في المحاكاة عند ${pct(Math.max(divRate, OUTLOOK_YIELD_CAP))} سنويًا
+      لتجنّب تضخيم التوزيعات في الهبوط الحاد. يدخل الضخ آخر الشهر وحسب مواعيد المرحلة. الحساب قبل الرسوم المستقبلية
+      وخارج السحوبات الاختيارية. «النتيجة الوسطى» يقابلها نصف أعلى ونصف أدنى.
+      ${hasCashDivs ? 'الربح والخسارة يشملان النقد المُستلم دون افتراض إعادة استثماره.' : ''}
+      ${params.adjustInflation ? 'رأس المال المقارن يخصم تضخم كل دفعة بحسب موعدها. إجمالي الضخ الجديد هو مجموع التحويلات الاسمي.' : ''}
+      <p><strong>كيف كانت خطتك نفسها ستؤدي خلال الفترات التاريخية المتتالية؟</strong> في كل فترة افترضنا نفس مبلغ البداية والضخ والتوزيعات.</p>
+      <ul>${results.filter(r => r.historical).map(r => `<li>بعد ${yearsLabel(r.years)}: ${r.historical.gain} من ${r.historical.count}
+        فترات متداخلة انتهت بربح، و${r.historical.loss} بخسارة${r.historical.flat ? `، و${r.historical.flat} بتعادل` : ''}.</li>`).join('')}</ul>
+      <p>مصادر إغلاقات تاسي
+        <a href="https://tadawulgroup.sa/wps/wcm/connect/ff69b9f3-f907-4b99-bf01-099aa37d7db7/Saudi%2BStock%2BExchange%2B%28Tadawul%29%2CStatistical%2BReport%2B%E2%80%93%2BEnglish%2B2016.pdf?MOD=AJPERES#page=16" target="_blank" rel="noopener noreferrer">تقرير 2016</a> ·
+        <a href="https://www.saudiexchange.sa/wps/wcm/connect/8e569a4e-343e-4a21-ad52-afec4bad1a73/Saudi%2BExchange%2BStatistical%2BAnnual%2BReport%2B2025en.pdf?MOD=AJPERES" target="_blank" rel="noopener noreferrer">تقرير 2025</a>
+      </p>
+    </div>
+  </details>
+  <details class="fold"><summary>مقارنة إذا تكرر متوسط النمو التاريخي كل سنة</summary>
+    <div class="fold-body">
+      <p>هذا إسقاط بمعدل نمو ثابت. تاريخ المحفظة القصير قد يغيّر متوسطها كثيرًا.</p>
+      <div class="table-wrapper"><table class="outlook-table" aria-label="إسقاط النمو بمعدل ثابت">
+        <thead><tr><th scope="col">بعد</th><th scope="col">متوسط محفظتك</th><th scope="col">متوسط تاسي</th></tr></thead>
+        <tbody>${OUTLOOK_YEARS.map(y => `<tr><th scope="row">${yearsLabel(y)}</th>${cell(personal?.[y])}${cell(tasi?.[y])}</tr>`).join('')}</tbody>
+      </table></div>
+    </div>
+  </details>`;
 }
 
 function runForecast() {
   if (!_hist || !_scenarios.length) return;
 
-  const startValue    = parseFloat(document.getElementById('inp-current-value').value) || _hist.currentValue || 0;
+  const startValue    = forecastStartValue(_hist.currentValue);
   const lumpSum       = parseFloat(document.getElementById('inp-lump-sum').value)       || 0;
   const horizonYears  = parseInt(document.getElementById('inp-horizon').value)           || 35;
   const reinvest      = document.getElementById('inp-reinvest').checked;
@@ -1471,6 +1520,7 @@ function _simulateMcPath(returns, cfg) {
   const gBase = (typeof DIV_GROWTH_WEIGHTED === 'number') ? DIV_GROWTH_WEIGHTED : 0.0276;
   // عائد **الاتجاه** على القيمة السوقية: ينمو التوزيع بـم.7 وينجرف مقابل السعر
   let trendYield = divYield;
+  const maxYield = cfg.dividendYieldLimit ?? Infinity;
   // فجوة القصّ الجارية (0 = على الاتجاه) — تتراكم بالأزمة وتتعافى بعدها
   let shortfall = 0;
 
@@ -1484,7 +1534,7 @@ function _simulateMcPath(returns, cfg) {
     for (let m = 0; m < 12; m++) {
       value *= (1 + mCap);
       trendYield = Math.max(0, trendYield * mDrift);
-      const div = value * ((trendYield * (1 - shortfall)) / 12);
+      const div = value * (Math.min(maxYield, trendYield * (1 - shortfall)) / 12);
       const reinvestShare = reinvestByMonth[y * 12 + m];
       value += div * reinvestShare;
       cashFactor *= cashDiscount;
@@ -1494,7 +1544,7 @@ function _simulateMcPath(returns, cfg) {
     }
   }
   const atRetirement = value;
-  const yieldAtRetirement = trendYield * (1 - shortfall);
+  const yieldAtRetirement = Math.min(maxYield, trendYield * (1 - shortfall));
 
   // ── مرحلة السحب ──
   let depletedAtYear = null;   // عدد سنوات بعد التقاعد حتى النفاد
@@ -1532,7 +1582,7 @@ function runMonteCarlo() {
   if (statusEl) statusEl.textContent = 'جارٍ الحساب…';
 
   // مدخلات متطابقة مع الإسقاط الأساسي
-  const startValue   = parseFloat(document.getElementById('inp-current-value').value) || _hist.currentValue || 0;
+  const startValue   = forecastStartValue(_hist.currentValue);
   const lumpSum      = parseFloat(document.getElementById('inp-lump-sum').value) || 0;
   const currentYear = new Date().getFullYear();
   const retireCalYear = Math.max(currentYear, _hist.fireGoal.target_year);
@@ -1917,7 +1967,7 @@ function setPlanHorizon(years) {
 // قراءة مدخلات الصفحة الحالية للخطة
 function _readPlanInputs() {
   return {
-    startValue:     parseFloat(document.getElementById('inp-current-value').value) || (_hist?.currentValue) || 0,
+    startValue:     forecastStartValue(_hist?.currentValue),
     lumpSum:        parseFloat(document.getElementById('inp-lump-sum').value) || 0,
     // أفق الخطة مستقل عن أفق الصفحة: المالك يجرّب «كم أضخّ لأصل خلال 5 سنوات؟»
     // بلا أن يقلب الرسم والجدول. فارغ = يتبع الأفق العام (السلوك السابق).
@@ -2456,7 +2506,7 @@ function loadForecastPlanIntoInputs(id) {
   const p = _forecastPlans.find(x => x.id === id);
   if (!p) return;
   const i = p.inp;
-  document.getElementById('inp-current-value').value = i.startValue || '';
+  document.getElementById('inp-current-value').value = i.startValue ?? '';
   document.getElementById('inp-lump-sum').value = i.lumpSum || 0;
   document.getElementById('inp-goal-amount').value = i.goalAmount || '';
   document.getElementById('inp-reinvest').checked = !!i.reinvest;
@@ -2989,7 +3039,7 @@ function renderHistSummary() {
 
   // ملء القيم الافتراضية في حقول المدخلات
   const cvInp = document.getElementById('inp-current-value');
-  if (cvInp && !+cvInp.value) cvInp.value = Math.round(h.currentValue);
+  if (cvInp && cvInp.value === '') cvInp.value = Math.round(h.currentValue);
 
   // الضخ المقرّر هو الافتراضي. متوسط الإيداعات السابقة معلومة تاريخية.
   if (document.querySelectorAll('.dca-period-row').length === 0) {
@@ -3223,35 +3273,21 @@ function renderScenarioCards() {
     const sc = _scenarios[i];
     if (!sc) return '';
     const isActive = _activeScenarios.includes(m.key);
-    const cnt      = occ.counts[i];
-    const perc     = occ.percentiles[i];
-    const never    = cnt === 0;
-    const tip = `تكرار تاريخي: ${cnt} نافذة من ${occ.windows} نافذة تاسي متداخلة (10/15/20 سنة) وقع نموّها السعري في جوار ${pct(sc.capRate)}. `
-              + `المئين ${perc}: أي أن ${perc}% من نوافذ تاسي نمت بأبطأ من هذا المعدّل. `
-              + `العيّنة صغيرة ومتداخلة — دقّة النسبة ±${occ.precision} نقطة.`;
+    const end = _projections.find(p => p.key === m.key)?.data.at(-1);
+    const real = document.getElementById('inp-inflation')?.checked;
+    const value = real ? end?.realValue : end?.value;
+    const monthly = real ? end?.monthlyIncomeReal : end?.monthlyIncome;
     return `
     <div class="scenario-card ${m.cls}${isActive ? ' active' : ''}" id="sc-card-${m.key}" onclick="toggleScenario('${m.key}')">
-      <div class="sc-badge">${m.emoji} ${m.name}</div>
-      <div class="sc-name">${m.name}</div>
-
-      <div style="display:flex;align-items:center;gap:11px;margin:6px 0 9px" title="${esc(tip)}">
-        <!-- عدّاد التكرار الخام: X من N نافذة — لا «احتمال» ولا «من 10» -->
-        <div style="width:52px;height:52px;border-radius:50%;border:2.5px solid ${m.color};background:${m.color}1a;display:flex;flex-direction:column;align-items:center;justify-content:center;flex-shrink:0;line-height:1">
-          <span style="font-size:1.15rem;font-weight:800;color:${m.color}">${cnt}</span>
-          <span style="font-size:.5rem;color:var(--text-muted);margin-top:2px">من ${occ.windows}</span>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
-          <span style="font-size:.7rem;font-weight:600;color:var(--text-2)">كم مرة سوّاها تاسي فعلاً 🇸🇦</span>
-          <span style="font-size:.63rem;color:var(--text-muted)">${never ? 'لم يتحقق على أي نافذة 10–20 سنة' : `نوافذ نمت بمعدّل مقارب — من ${occ.windows} نافذة`}</span>
-          <span style="font-size:.66rem;color:var(--text-muted)">📐 يقع في <b>المئين ${perc}</b> من نوافذ تاسي</span>
-        </div>
-      </div>
-
-      <div class="sc-desc">${esc(_scenarioDesc(m.key, sc, occ, i))}</div>
+      <div class="sc-name">${m.emoji} ${m.name}</div>
+      ${end ? `<div class="sc-desc">بعد ${end.year} سنة · ${real ? 'بقوة شراء اليوم' : 'بالريال الاسمي'}</div>
+        <div class="sc-rates">
+          <div class="sc-rate-row"><span class="label">قيمة المحفظة</span><strong class="val" style="color:${m.color}">${fmt(value)}</strong></div>
+          <div class="sc-rate-row"><span class="label">توزيع شهري تقديري</span><span class="val">${fmt(monthly)}</span></div>
+        </div>` : ''}
       <div class="sc-rates">
-        <div class="sc-rate-row"><span class="label">نمو رأس المال/سنة</span><span class="val" style="color:${m.color}">${pct(sc.capRate)}</span></div>
-        <div class="sc-rate-row"><span class="label">عائد الأرباح/سنة</span><span class="val" style="color:${m.color}">${pct(sc.divRate)}</span></div>
-        <div class="sc-rate-row"><span class="label">إجمالي العائد بالعائد التوزيعي الابتدائي</span><span class="val" style="color:${m.color}" title="عائد سنوي تقريبي بإعادة الاستثمار عند عائد التوزيع الابتدائي؛ الإسقاط يغيّر عائد التوزيع بمرور الوقت">${pct(effectiveTotalRate(sc.capRate, sc.divRate))}</span></div>
+        <div class="sc-rate-row"><span class="label">النمو السعري المفترض سنويًا</span><span class="val">${pct(sc.capRate)}</span></div>
+        <div class="sc-rate-row"><span class="label">عائد التوزيع عند البداية</span><span class="val">${pct(sc.divRate)}</span></div>
       </div>
     </div>`;
   }).join('');
@@ -3263,27 +3299,27 @@ function renderScenarioCards() {
     const sum = occ.counts.reduce((s, x) => s + x, 0);
     // ── كشف حجم العيّنة + الشريحة الرابعة «أسوأ من المتحفظ» التي كانت تُحسب ولا تُعرض ──
     note.innerHTML = `
+      <details class="fold"><summary>كيف قارنا معدلات النمو بتاريخ تاسي؟</summary><div class="fold-body">
       <div class="note" style="margin-bottom:10px">
         <span class="ic">📏</span>
-        <div><b>حجم العيّنة — اقرأ هذا قبل الأرقام.</b> الأعداد أعلاه من <b>${occ.windows} نافذة متداخلة</b> (10 و15 و20 سنة)
-        مبنية على <b>${TASI_PRICE_YE.length} إغلاقاً سنوياً</b> (${TASI_POOL_FROM_YEAR}–${TASI_POOL_TO_YEAR}). النوافذ تتقاطع فيما بينها، فعدد الملاحظات المستقلة فعلياً
-        <b>قريب من واحدة</b>. دقّة النسبة الواحدة ≈ <b>±${occ.precision} نقطة مئوية</b> — لذلك نعرض <b>عدداً خاماً</b>
-        لا نسبة «من 10» توهم بدقة أعلى. هذه <b>تكرارات لما حدث</b>، وليست احتمالات لما سيحدث.</div>
+        <div>قارنّا النمو السعري للسيناريوهات مع ${occ.windows} فترة متداخلة بطول 10 أو 15 أو 20 سنة.
+        تستند الفترات إلى ${TASI_PRICE_YE.length} إغلاقًا سنويًا لتاسي بين ${TASI_POOL_FROM_YEAR} و${TASI_POOL_TO_YEAR}.
+        التداخل يعني أن عدة فترات تشترك في السنوات نفسها.</div>
       </div>
       <div class="note" data-state="${occ.belowCount > 0 ? 'bad' : 'good'}" style="margin-bottom:10px">
         <span class="ic">📉</span>
         <div><b>أين ذهبت بقيّة النوافذ؟</b> ${occ.belowCount} نافذة من ${occ.windows} نمت <b>أبطأ من سيناريو «المتحفظ»</b> —
         وهي لا يغطّيها أي كرت أعلاه. مجموع الكروت الثلاثة ${sum} + ${occ.belowCount} = ${occ.windows}.
-        أعلى نافذة في تاريخ تاسي كانت <b>${pct(ext.max)}</b> سعرياً وأدناها <b>${pct(ext.min)}</b> — ولهذا سقف «المتفائل» مُعاير على ${pct(ext.max)} لا على رقم متخيَّل.</div>
+        أعلى معدل نمو سعري بين الفترات المدروسة كان <b>${pct(ext.max)}</b> سعرياً وأدناها <b>${pct(ext.min)}</b> — ولهذا سقف «المتفائل» مُعاير على ${pct(ext.max)} لا على رقم متخيَّل.</div>
       </div>
       ${N > 0 ? `
       <div class="note" style="line-height:1.75">
         <span class="ic">🎯</span>
-        <div><b>محفظتك ${N} ${N === 1 ? 'سهم' : N === 2 ? 'سهمان' : N <= 10 ? 'أسهم' : 'سهماً'}، والمؤشر 159 شركة.</b>
-        المؤشر مثل <strong>معدّل الفصل كامل</strong> (159 طالب). أنت معك ${N} بس. ولأن عددك أقل، نتيجتك ممكن تطلع
+        <div><b>محفظتك ${N} ${N === 1 ? 'سهم' : N === 2 ? 'سهمان' : N <= 10 ? 'أسهم' : 'سهماً'}، وتاسي يغطي السوق.</b>
+        تركيز محفظتك في عدد أقل من الشركات يعني أن نتيجتها قد تكون
         <strong>أحسن من المعدّل بكثير</strong>، أو <strong>أسوأ منه</strong>. يعني هذي الأرقام
         <strong>دليل عام للسوق، مو وعد مضمون</strong> لمحفظتك بالذات.</div>
-      </div>` : ''}`;
+      </div>` : ''}</div></details>`;
   }
 }
 
@@ -3856,7 +3892,7 @@ function exportForecastCSV() {
   const pctv  = r => (r == null || isNaN(r)) ? '' : (r * 100).toFixed(2) + '%';
   const yesno = b => b ? 'نعم' : 'لا';
 
-  const startValue   = parseFloat(document.getElementById('inp-current-value').value) || _hist.currentValue || 0;
+  const startValue   = forecastStartValue(_hist.currentValue);
   const lumpSum      = parseFloat(document.getElementById('inp-lump-sum').value) || 0;
   const horizonYears = parseInt(document.getElementById('inp-horizon').value)     || 35;
   const reinvest     = document.getElementById('inp-reinvest').checked;
