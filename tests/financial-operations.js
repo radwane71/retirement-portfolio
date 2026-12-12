@@ -91,9 +91,14 @@ const cases = {
     const source = { company_dividends: { rows: perTicker([payment, plan]) }, company_actions: { rows: [] },
       company_financial_coverage: { rows: perTicker(coverage) }, company_financial_reviews: { rows: reviews } };
     const target = read('js/targets.js');
-    const ctx = { FinancialEngine: E, Intl, Date, TG_VAL_STALE_DAYS: 180, holdings: [holding],
+    const testTime = Date.parse(asOf + 'T12:00:00Z');
+    const FixedDate = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [testTime])); }
+      static now() { return testTime; }
+    };
+    const ctx = { FinancialEngine: E, Intl, Date: FixedDate, TG_VAL_STALE_DAYS: 180, holdings: [holding],
       userStocks: tickers.map(ticker => ({ ticker })), tgDeferredExits: {}, tgCapOf: () => 7,
-      stockTargets: { 4190: 4, 2020: 4 }, valHistNewestFirst: rows => [...rows], valEntryStamp: () => Date.now() - 1000 };
+      stockTargets: { 4190: 4, 2020: 4 }, valHistNewestFirst: rows => [...rows], valEntryStamp: () => testTime - 1000 };
     vm.createContext(ctx);
     vm.runInContext(read('js/financial-data.js') + '\n' +
       target.slice(target.indexOf('let targetDecisionData'), target.indexOf('async function loadAll()')) +
