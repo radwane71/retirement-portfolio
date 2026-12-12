@@ -184,8 +184,6 @@ function detailsHtml(summary, innerHtml, open = false) {
 let _tx       = [];
 let _holdings = [];
 let _divs     = [];
-let _portfolioReturn = null;
-let _performanceFinancial = null;
 let _cf       = [];   // cashflow_entries — للرأسمال التراكمي الفعلي
 let _snapshots = []; // net_worth_snapshots — لقيمة المحفظة التاريخية
 let _positionCache = null; // H-4: cache to avoid triple recomputation per render
@@ -201,16 +199,13 @@ async function init() {
   setActiveNav('nav-performance');
 
   // M-15: explicit high limit on all large tables — Supabase default 1000 truncates silently
-  const [rTx, rH, rDiv, rCf, rSnap, cashSource, externalSource, proof] = await Promise.all([
-    FinancialData.portfolioTable(supabaseClient, 'transactions'),
-    FinancialData.portfolioTable(supabaseClient, 'holdings'),
-    FinancialData.portfolioTable(supabaseClient, 'dividends'),
+  const [rTx, rH, rDiv, rCf, rSnap] = await Promise.all([
+    supabaseClient.from('transactions').select('*').eq('is_archived', false).order('date').limit(100000),
+    supabaseClient.from('holdings').select('*').limit(10000),
+    supabaseClient.from('dividends').select('*').eq('is_archived', false).order('date').limit(100000),
     supabaseClient.from('cashflow_entries').select('date,type,amount').eq('is_archived', false).order('date').limit(100000),
     // snapshot_json يحمل auto_stocks — قيمة الأسهم وحدها داخل اللقطة اليدوية
     supabaseClient.from('net_worth_snapshots').select('date,total_value,notes,snapshot_json').order('date').limit(10000),
-    FinancialData.read(supabaseClient, 'portfolio_cash', user.id),
-    FinancialData.read(supabaseClient, 'cashflow_entries', user.id),
-    FinancialData.portfolioEvidence(supabaseClient),
   ]);
 
   // AUDIT-FIX (2026-08): افحص .error لكل استعلام — الفشل الصامت كان يعرض محفظة فارغة
@@ -221,16 +216,6 @@ async function init() {
   };
   _tx        = _takeData(rTx,   'المعاملات');
   _holdings  = _takeData(rH,    'الحيازات');
-  _portfolioReturn = FinancialData.returnMetric({ holdings: rH.data, transactions: rTx.data, dividends: rDiv.data,
-    cashflows: externalSource.rows, cash: cashSource.rows?.length === 1 ? cashSource.rows[0].amount : null,
-    solve: computeXIRR }, proof);
-  _performanceFinancial = FinancialData.fromSources(rH.data, await FinancialData.issuer(supabaseClient),
-    { dividends: rDiv.data, transactions: rTx.data, transactionCoverage: proof });
-  const card = document.getElementById('portfolio-xirr-central');
-  if (card) card.textContent = 'XIRR للأسهم والنقد · ' +
-    (_portfolioReturn.value == null ? 'غير مكتمل' : _portfolioReturn.value.toFixed(2) + '%') +
-    ' · ' + FinancialData.statusLabel[_portfolioReturn.status] +
-    ' · تغطية تقييم الأسهم ' + (_portfolioReturn.priceCoverage * 100).toFixed(1) + '%';
   _divs      = _takeData(rDiv,  'التوزيعات');
   _cf        = _takeData(rCf,   'التدفقات النقدية');
   _snapshots = _takeData(rSnap, 'لقطات صافي الثروة');
@@ -518,8 +503,6 @@ function renderKPIs() {
     ddEl.innerHTML    = maxDD.toFixed(2) + '%' + maturityBadge(_mDD.level, _mDD.reason);
     ddEl.className    = 'value num ' + (maxDD < -15 ? 'text-danger' : maxDD < -8 ? 'text-warning' : 'text-success');
     ddEl.title        = ddPeakDate ? `من ${formatDate(ddPeakDate)} إلى ${formatDate(ddTroughDate)}` : '';
-    const through = sortedSnaps.at(-1)?.date;
-    if (through) ddEl.append(document.createTextNode(' · تاريخي حتى ' + through));
   } else if (ddEl) {
     ddEl.textContent = '— (بيانات غير كافية)';
     ddEl.className   = 'value num text-muted';
@@ -538,7 +521,6 @@ function renderKPIs() {
       ? 'سلسلة يومية من أسعار الأسهم — أسهمك وحدها بالعائد الإجمالي (بلا نقد)'
       : 'لقطات صافي الثروة — مكوّن الأسهم فقط',
     points: _riskSeries ? _riskSeries.length : 0,
-    through: _riskSeries?.map(r => r.date).sort().at(-1) || null,
     // ⚠️ `{insufficient:true}` كائنٌ **صادق**. الشرط `_rm ?` وحده كان يكتب
     // `risk` بمفاتيح undefined، فيطبع تقرير المراجعة جدولاً كل خاناته «—»
     // بلا سبب — وهو نقيض غرض الحدّ نفسه (م.20: يُعلَن ولا يُقدَّر بصمت).
@@ -613,13 +595,27 @@ function _computeRiskMetrics() {
     .filter(p => p.idx != null && p.idx > 0);
   if (pts.length < 4) return null;                  // نحتاج ≥3 عوائد لتقدير معقول
 
-  const rets = FinancialEngine.monthlyReturns(pts, FinancialData.day()) || [];
+  // AUDIT-FIX (2026-08): أسقط الفترات الأقصر من 20 يوماً من حساب التذبذب —
+  // فترات قصيرة جداً تضخّم معامل التسنية وتشوّه الانحراف المعياري.
+  // نرقّق السلسلة: نُبقي نقطة فقط إذا بَعُدت ≥ 20 يوماً عن آخر نقطة مُبقاة (يحفظ التركيب الهندسي).
+  const MIN_PERIOD_DAYS = 20;
+  const thinned = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const gap = (new Date(pts[i].date) - new Date(thinned[thinned.length - 1].date)) / 86400000;
+    if (gap >= MIN_PERIOD_DAYS) thinned.push(pts[i]);
+  }
+
+  const rets = [];
+  for (let i = 1; i < thinned.length; i++) rets.push(thinned[i].idx / thinned[i - 1].idx - 1);
   // دون الحدّ لا يُعرض شيء — الرقم المضلِّل أسوأ من غيابه (م.20)
   if (rets.length < RISK_MIN_RETURNS) return { insufficient: true, nReturns: rets.length };
 
   const spanDays = (new Date(pts[pts.length - 1].date) - new Date(pts[0].date)) / 86400000;
   const years    = spanDays / 365.25;
   if (years <= 0) return null;
+  const volSpanDays    = (new Date(thinned[thinned.length - 1].date) - new Date(thinned[0].date)) / 86400000;
+  const volYears       = volSpanDays / 365.25;
+  const periodsPerYear = volYears > 0 ? rets.length / volYears : 12; // متوسط عدد الفترات في السنة
 
   // AUDIT-FIX (2026-08): لا تسنية على فترة أقل من 12 شهراً — العائد يُعرض تراكمياً
   // بوسم «تراكمي (المدة أقل من سنة)»، والمقاييس تُحسب على مدى الفترة نفسها بلا تضخيم.
@@ -627,8 +623,17 @@ function _computeRiskMetrics() {
   const totalGrowth = pts[pts.length - 1].idx / pts[0].idx;
   const annReturn   = shortSpan ? (totalGrowth - 1) : Math.pow(totalGrowth, 1 / years) - 1;
 
-  const ratios = FinancialEngine.monthlyRisk(rets, RISK_FREE_RATE);
-  if (!ratios) return null;
+  // تذبذب الفترة (عيّنة) وتذبذب الهبوط (مقابل MAR=0)
+  const mean   = rets.reduce((s, r) => s + r, 0) / rets.length;
+  const varSmp = rets.reduce((s, r) => s + (r - mean) ** 2, 0) / (rets.length - 1);
+  const volP   = Math.sqrt(Math.max(0, varSmp));
+  const downSq = rets.reduce((s, r) => s + (r < 0 ? r * r : 0), 0) / rets.length;
+  const ddP    = Math.sqrt(Math.max(0, downSq));
+
+  // فترة قصيرة: تذبذب على مدى الفترة كلها (√عدد الفترات) بدل التسنية بـ √(فترات/سنة)
+  const annVol      = shortSpan ? volP * Math.sqrt(rets.length) : volP * Math.sqrt(periodsPerYear);
+  const annDownside = shortSpan ? ddP  * Math.sqrt(rets.length) : ddP  * Math.sqrt(periodsPerYear);
+  const excess      = annReturn - (shortSpan ? RISK_FREE_RATE * years : RISK_FREE_RATE);
 
   // دقّة تقدير التقلّب نفسه — تُعرض بجانبه بدل ادّعاء رقم قاطع
   const volRelSE = 1 / Math.sqrt(2 * (rets.length - 1));
@@ -636,9 +641,10 @@ function _computeRiskMetrics() {
   return {
     nReturns: rets.length,
     nSnaps: sortedSnaps.length,   // بعد إزالة التكرارات — لشارة النضج
-    shortSpan, volRelSE, through: pts.at(-1).date, status: 'historical',
-    annReturn, annVol: ratios.volatility, annDownside: ratios.downside,
-    sharpe: ratios.sharpe, sortino: ratios.sortino,
+    shortSpan, volRelSE,
+    annReturn, annVol, annDownside,
+    sharpe:  annVol      > 1e-9 ? excess / annVol      : null,
+    sortino: annDownside > 1e-9 ? excess / annDownside : null,
   };
 }
 
@@ -1266,11 +1272,103 @@ function renderDividendMetrics(reportOnly = false) {
   }
 
   // ── بناء خريطة أرباح كل رمز (مُفصَّلة بالتواريخ لحساب الفوروارد) ──
-  const corporateRows = new Map((_performanceFinancial?.rows || []).map(r => [r.ticker, r]));
-  const forwardAnnualDiv = ticker => corporateRows.get(ticker)?.forward ?? null;
-  const metrics = _performanceFinancial?.metrics;
-  const money = value => value == null ? 'غير مكتمل' : formatSAR(value);
+  const divMap = {}; // ticker → [{ date, amount }]
+  _divs.forEach(d => {
+    if (!divMap[d.ticker]) divMap[d.ticker] = [];
+    divMap[d.ticker].push({ date: d.date, amount: +d.amount });
+  });
 
+  // AUDIT-FIX (2026-07): Forward بمنهج صفحة الأرباح واللوحة الموحَّد —
+  // وسيط DPS لآخر «دورية» دفعات × الدورية × الأسهم الحالية. الطريقة السابقة
+  // (مجموع المستلم في آخر 12 شهراً) كانت تبخس المراكز المُضاف إليها حديثاً.
+  const now = new Date();
+  const _fwdBasis = {};   // ticker → { payments, freq, dpsPoints } — أساس التقدير للإعلان
+  const _ftx = {};
+  _tx.forEach(t => {
+    if (!t.date) return;
+    (_ftx[t.ticker] = _ftx[t.ticker] || []).push({ date: t.date, type: t.type, shares: +t.shares });
+  });
+  Object.values(_ftx).forEach(a => a.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0)));
+  const _sharesAt = (tk, dateStr) => {
+    let s = 0;
+    for (const r of (_ftx[tk] || [])) {
+      if (r.date > dateStr) break;
+      if (r.type === 'sell') s -= r.shares; else s += r.shares;
+    }
+    return Math.max(0, s);
+  };
+  function forwardAnnualDiv(ticker, remainingShares) {
+    const entries = (divMap[ticker] || []).filter(e => e.date && e.amount > 0)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    if (!entries.length) return 0;
+    // الدورية من وسيط الفجوات الزمنية بين الدفعات
+    // AUDIT-FIX 2026-08-22: التعريف الموحَّد في utils.js (وكان هذا الموضع يفتقد
+    // فرع «شهري» أصلاً، فالريت الشهري يُقرأ ربعياً).
+    const freq = inferDividendFrequency(entries.map(e => e.date));
+    // سلسلة DPS = المبلغ ÷ الأسهم وقت كل دفعة
+    const dpsSeries = [];
+    entries.forEach(e => {
+      const sh = _sharesAt(ticker, e.date);
+      if (sh >= 0.001) dpsSeries.push(e.amount / sh);
+    });
+    // AUDIT-FIX (2026-08): سجّل الأساس الذي بُني عليه التقدير لكل رمز حتى يُعلَن
+    // في الجدول (كم دفعة، وأي دورية افتُرضت). دفعة واحدة مسجّلة ⇒ تُفترض سنوية،
+    // وهو أخطر افتراض في محفظة عمرها ~سنة: يبخس سهماً ربع سنوي إلى الرُّبع.
+    _fwdBasis[ticker] = { payments: entries.length, freq, dpsPoints: dpsSeries.length };
+    let dps;
+    if (dpsSeries.length) {
+      // ══════════════════════════════════════════════════════════════
+      // ⚠️ **مجموع DPS آخر 12 شهراً** — لا «وسيط دفعة × الدورية»
+      // --------------------------------------------------------------
+      // المنهج القديم يفترض تساوي الدفعات، فيسحق النمط السعودي الشائع
+      // (مرحليٌّ صغير + ختاميٌّ كبير). وهو المنهج الذي نقضه المالك في
+      // 2026-08 و`js/dividends.js` يوثّق نقضه بنصّه — وهذه الصفحة بقيت
+      // تشغّله. وم.2 تعرّف التوزيع السنوي «مجموع الأرباع الأربعة».
+      //
+      // قياس فعلي، والتوزيع الحقيقي 1,000 ر.س/سنة في كل الحالات:
+      //   ربعي متساوٍ 0.25×4           ⇒ 1,000 ✅
+      //   نصفي 0.2 مرحلية + 0.8 ختامية ⇒ 800  (−20%)
+      //   ربعي 0.1/0.1/0.1/0.7          ⇒ 400  (−60%)
+      // وفي الأخيرة تُعرض «سنوات الاسترداد 25 سنة» حمراء بدل 10.
+      //
+      // وزيادةً: `recent[floor(len/2)]` على عدد زوجي يأخذ **الأعلى** من
+      // الوسطيَّين لا متوسطهما — فليس وسيطاً أصلاً.
+      // ══════════════════════════════════════════════════════════════
+      const nowTs   = Date.now();
+      const yearAgo = nowTs - 365 * 86400000;
+      let ttmDps = 0, ttmCount = 0;
+      entries.forEach(e => {
+        const pd = parseDateLocal(e.date);
+        const ts = pd ? pd.getTime() : NaN;
+        if (!isFinite(ts) || ts <= yearAgo || ts > nowTs) return;
+        const sh = _sharesAt(ticker, e.date);
+        if (sh >= 0.001) { ttmDps += e.amount / sh; ttmCount++; }
+      });
+      if (ttmDps > 0) {
+        _fwdBasis[ticker].basis = 'ttm';
+        _fwdBasis[ticker].ttmPayments = ttmCount;
+        return ttmDps * remainingShares;
+      }
+      // لا دفعة داخل آخر 12 شهراً: مجموع آخر دورة كاملة مسجَّلة
+      _fwdBasis[ticker].basis = 'lastCycle';
+      const cycle = dpsSeries.slice(-Math.max(1, freq));
+      dps = cycle.reduce((a, b) => a + b, 0) / Math.max(1, freq);
+    } else if (remainingShares > 0) {
+      // اشترى بعد كل التوزيعات المسجّلة — تقدير من آخر سنة مسجّلة
+      const lastYear = Math.max(...entries.map(e => parseDateLocal(e.date).getFullYear()));
+      const lastYearTotal = entries
+        .filter(e => parseDateLocal(e.date).getFullYear() === lastYear)
+        .reduce((s, e) => s + e.amount, 0);
+      dps = lastYearTotal > 0
+        ? lastYearTotal / remainingShares / freq
+        : entries[entries.length - 1].amount / remainingShares;
+    } else return 0;
+    return dps > 0.0001 ? dps * freq * remainingShares : 0;
+  }
+
+  // ── Portfolio Efficiency Ratio (عمولات vs أرباح) ──
+  // ⚠️ البسط يشمل الربح غير المحقّق (مراكز مفتوحة) — يُعلَن في التلميح والملاحظة،
+  // فهو «كل ما ولّدته المحفظة حتى الآن ÷ ما دفعته رسوماً»، لا ربحاً محقّقاً فقط.
   const totalCommissions = _tx.reduce((s, t) => s + (+t.commission || 0) + (+t.vat || 0), 0);
   const { closed } = getPositionData();
   const totalRealGains = closed.reduce((s, p) => s + (p.totalReturn || 0), 0)
@@ -1278,13 +1376,18 @@ function renderDividendMetrics(reportOnly = false) {
   const effRatio = totalCommissions > 0 ? totalRealGains / totalCommissions : null;
 
   // ── KPI شريط الملخص ──
-  const portfolioFwdDiv = metrics?.forward.value ?? null;
-  const portfolioCost = corporateRows.size && [...corporateRows.values()].every(r => r.cost != null)
-    ? [...corporateRows.values()].reduce((s, r) => s + r.cost, 0) : null;
-  const portfolioYoC = metrics?.forwardYoc.value ?? null;
-  const portfolioCurYield = metrics?.forwardYield.value ?? null;
-  const unpricedCount = [...corporateRows.values()].filter(r => r.market == null).length;
-  const pricedMktVal = unpricedCount ? null : [...corporateRows.values()].reduce((s, r) => s + r.market, 0);
+  const portfolioFwdDiv = open.reduce((s, p) => s + forwardAnnualDiv(p.ticker, p.remainingShares), 0);
+  const portfolioCost   = open.reduce((s, p) => s + p.avgCost * p.remainingShares, 0);
+  const portfolioYoC    = portfolioCost > 0 ? portfolioFwdDiv / portfolioCost * 100 : null;
+
+  // AUDIT-FIX (2026-08): Current Yield — المقام كان يجمع marketValue||0 فيُسقِط
+  // الأسهم بلا سعر من المقام بينما يبقى توزيعها المتوقّع في البسط ⇒ عائد متضخّم.
+  // الآن البسط والمقام على نفس المجموعة (الأسهم المسعّرة فقط)، ويُعلَن المستبعَد.
+  const pricedOpen      = open.filter(p => p.marketValue != null && p.marketValue > 0);
+  const pricedMktVal    = pricedOpen.reduce((s, p) => s + p.marketValue, 0);
+  const pricedFwdDiv    = pricedOpen.reduce((s, p) => s + forwardAnnualDiv(p.ticker, p.remainingShares), 0);
+  const unpricedCount   = open.length - pricedOpen.length;
+  const portfolioCurYield = pricedMktVal > 0 ? pricedFwdDiv / pricedMktVal * 100 : null;
 
   // AUDIT-FIX (2026-08): Div ROI — الشريط كان يقسم على تكلفة المتبقي فقط بينما
   // صفوف الجدول تقسم على buyCost (كل ما أُنفق). عند وجود بيع جزئي كان الشريط
@@ -1293,18 +1396,16 @@ function renderDividendMetrics(reportOnly = false) {
   const totalSpentOpen   = open.reduce((s, p) => s + p.buyCost, 0);
   const portfolioDivROI  = totalSpentOpen > 0 ? totalDivReceived / totalSpentOpen * 100 : null;
   const metricsOf = p => {
-    const corporate = corporateRows.get(p.ticker);
-    const costBasis = corporate?.cost ?? null;
-    const fwdAnnDiv = forwardAnnualDiv(p.ticker);
+    const costBasis = p.avgCost * p.remainingShares;
+    const fwdAnnDiv = forwardAnnualDiv(p.ticker, p.remainingShares);
     return {
       ticker: p.ticker, name: p.name, costBasis, fwdAnnDiv, divReceived: p.divReceived,
-      costStatus: corporate?.costCheck.status || 'incomplete',
-      yoc: costBasis > 0 && fwdAnnDiv != null ? fwdAnnDiv / costBasis * 100 : null,
-      curYield: corporate?.market > 0 && fwdAnnDiv != null ? fwdAnnDiv / corporate.market * 100 : null,
+      yoc: costBasis > 0 && fwdAnnDiv > 0 ? fwdAnnDiv / costBasis * 100 : null,
+      curYield: p.marketValue > 0 && fwdAnnDiv > 0 ? fwdAnnDiv / p.marketValue * 100 : null,
       totalSpent: p.buyCost,
       divROI: p.buyCost > 0 ? p.divReceived / p.buyCost * 100 : null,
       breakEvenYrs: fwdAnnDiv > 0 && costBasis > 0 ? costBasis / fwdAnnDiv : null,
-      basis: fwdAnnDiv != null ? 'company_dividends' : null,
+      basis: _fwdBasis[p.ticker] || null,
     };
   };
   if (reportOnly) return {
@@ -1324,15 +1425,15 @@ function renderDividendMetrics(reportOnly = false) {
     const pct = v => v == null ? '—' : v.toFixed(2) + '%';
     kpiEl.innerHTML = [
       { lbl: 'YoC المحفظة', eng: 'Yield on Cost', val: pct(portfolioYoC), badge: _divBadge,
-        sub: `${money(portfolioFwdDiv)} ÷ تكلفة ${money(portfolioCost)}`,
+        sub: `${formatSAR(portfolioFwdDiv)} ÷ تكلفة ${formatSAR(portfolioCost)}`,
         title: 'التوزيعات السنوية المتوقعة ÷ تكلفة حيازتك الحالية' },
       { lbl: 'العائد على السوق', eng: 'Current Yield', val: pct(portfolioCurYield), badge: _divBadge,
-        sub: unpricedCount > 0 ? `⚠️ ${unpricedCount} سهم بلا سعر مُستبعَد` : `على ${money(pricedMktVal)} قيمة سوقية`,
+        sub: unpricedCount > 0 ? `⚠️ ${unpricedCount} سهم بلا سعر مُستبعَد` : `على ${formatSAR(pricedMktVal)} قيمة سوقية`,
         title: 'محسوب على الأسهم المسعّرة فقط — البسط والمقام على نفس المجموعة' },
       { lbl: 'استرداد بالتوزيعات', eng: 'Div ROI', val: pct(portfolioDivROI),
         sub: `${formatSAR(totalDivReceived)} من ${formatSAR(totalSpentOpen)} أُنفقت`,
         title: 'مجموع التوزيعات المستلمة ÷ إجمالي ما أُنفق على المراكز المفتوحة (نفس مقام صفوف الجدول)' },
-      { lbl: 'التوزيعات المتوقعة', eng: 'Forward 12M', val: money(portfolioFwdDiv), badge: _divBadge,
+      { lbl: 'التوزيعات المتوقعة', eng: 'Forward 12M', val: formatSAR(portfolioFwdDiv), badge: _divBadge,
         sub: 'للسنة القادمة بمعدّل الدفع الحالي',
         title: 'وسيط DPS لآخر دورة دفعات × الدورية × الأسهم الحالية' },
       { lbl: 'كفاءة رأس المال', eng: 'Return / Fees', val: effRatio != null ? effRatio.toFixed(1) + '×' : '—',
@@ -1350,7 +1451,7 @@ function renderDividendMetrics(reportOnly = false) {
   if (noteEl) {
     noteEl.innerHTML = [
       _mDiv.level !== 'reliable'
-        ? noteHtml('🌱', `<b>لم تكتمل دورة توزيع سنوية كاملة بعد</b> (${_divs.length} توزيعة على مدى ${_divYears.toFixed(1)} سنة). كل أرقام «المتوقّع» و YoC و«سنوات الاسترداد» تُعرض حسب تغطية سجل الشركات الموثق.`, 'warn')
+        ? noteHtml('🌱', `<b>لم تكتمل دورة توزيع سنوية كاملة بعد</b> (${_divs.length} توزيعة على مدى ${_divYears.toFixed(1)} سنة). كل أرقام «المتوقّع» و YoC و«سنوات الاسترداد» مبنية على استقراء دفعات جزئية — تُقرأ كاتجاه لا كرقم نهائي.`, 'warn')
         : '',
       unpricedCount > 0
         ? noteHtml('⚪', `<b>${unpricedCount}</b> سهم بلا سعر حالي — مُستبعَد من «العائد على السوق» ومن القيمة السوقية، ويظهر «—» في عموده. لم يُقدَّر سعره بصمت.`, '')
@@ -1359,9 +1460,25 @@ function renderDividendMetrics(reportOnly = false) {
     ].filter(Boolean).join('');
   }
 
+  // ── إعلان أساس تقدير «التوزيعات المتوقعة» لكل رمز ──
+  // دورية مُفترَضة من دفعة أو دفعتين ليست معلومة — تُوسَم 🌱 ويُشرح الأساس.
+  const FREQ_AR = { 1: 'سنوية', 2: 'نصف سنوية', 4: 'ربع سنوية' };
+  const fwdWeak = tk => {
+    const b = _fwdBasis[tk];
+    return !!b && b.payments < 3;   // أقل من 3 دفعات ⇒ الدورية استنتاج هشّ
+  };
+  const fwdBasisTxt = tk => {
+    const b = _fwdBasis[tk];
+    if (!b) return 'لا توزيعات مسجّلة لهذا الرمز — لا يمكن تقدير توزيع متوقّع.';
+    return `مبني على ${b.payments} دفعة مسجّلة، بدورية مُفترَضة ${FREQ_AR[b.freq] || b.freq + '×'}` +
+      (b.payments < 3
+        ? '. ⚠️ بدفعة أو دفعتين فقط تُستنتَج الدورية من فجوة واحدة — لو كان السهم يوزّع ربع سنوياً وسُجّلت دفعة واحدة، فالتقدير يبخسه إلى الرُّبع. سجّل بقية الدفعات ليستقرّ الرقم.'
+        : '.');
+  };
+
   // ── جدول التفاصيل لكل سهم ──
   const rows = open.map(p => {
-    const { costBasis, costStatus, fwdAnnDiv, yoc, curYield, totalSpent, divROI, breakEvenYrs } = metricsOf(p);
+    const { costBasis, fwdAnnDiv, yoc, curYield, totalSpent, divROI, breakEvenYrs } = metricsOf(p);
 
     const yocCls   = yoc == null ? 'text-muted' : yoc >= 8 ? 'text-success' : yoc >= 4 ? '' : 'text-danger';
     const divROICls = divROI == null ? 'text-muted' : divROI >= 50 ? 'text-success' : divROI >= 20 ? '' : 'text-muted';
@@ -1370,14 +1487,13 @@ function renderDividendMetrics(reportOnly = false) {
     return `<tr>
       <td><strong class="text-accent">${esc(p.ticker)}</strong></td>
       <td>${esc(p.name)}</td>
-      <td class="num bold ${yocCls}" title="التوزيع السنوي ${money(fwdAnnDiv)} ÷ تكلفة ${money(costBasis)}">${yoc != null ? yoc.toFixed(2) + '%' :
-        FinancialData.statusLabel[costStatus === 'unreconciled' ? costStatus : 'incomplete']}</td>
+      <td class="num bold ${yocCls}" title="التوزيع السنوي ${formatSAR(fwdAnnDiv)} ÷ تكلفة ${formatSAR(costBasis)}">${yoc != null ? yoc.toFixed(2) + '%' : '—'}</td>
       <td class="num ${curYield != null ? '' : 'text-muted'}">${curYield != null ? curYield.toFixed(2) + '%' : '—'}</td>
       <td class="num ${divROICls}" title="استردّ ${formatSAR(p.divReceived)} من ${formatSAR(totalSpent)}">${divROI != null ? divROI.toFixed(2) + '%' : '—'}</td>
-      <td class="num ${beCls}" title="عند ${money(fwdAnnDiv)} / سنة، بلا نمو وبلا خصم ما استلمته سابقاً">${breakEvenYrs != null ? breakEvenYrs.toFixed(1) + ' سنة' : '—'}</td>
-      <td class="num text-success" title="سجل الشركات الموثق">${money(fwdAnnDiv)}</td>
+      <td class="num ${beCls}" title="عند ${formatSAR(fwdAnnDiv)} / سنة، بلا نمو وبلا خصم ما استلمته سابقاً">${breakEvenYrs != null ? breakEvenYrs.toFixed(1) + ' سنة' : '—'}</td>
+      <td class="num text-success" title="${esc(fwdBasisTxt(p.ticker))}">${fwdAnnDiv > 0 ? formatSAR(fwdAnnDiv) : '—'}${fwdWeak(p.ticker) ? ' ' + maturityBadge('early', fwdBasisTxt(p.ticker)) : ''}</td>
       <td class="num text-success">${p.divReceived > 0 ? formatSAR(p.divReceived) : '—'}</td>
-      <td class="num text-muted">${money(costBasis)}</td>
+      <td class="num text-muted">${formatSAR(costBasis)}</td>
     </tr>`;
   }).join('');
 
@@ -2079,7 +2195,7 @@ let _priceHist = null;          // { fetchedAt, bySymbol: { TK: { p:[[date,close
 async function _loadPriceHistory() {
   try {
     const raw = await loadUserSetting(PRICE_HIST_KEY);
-    _priceHist = await FinancialData.marketPriceHistory(supabaseClient, _tx, (raw && raw.bySymbol) ? raw : null);
+    _priceHist = (raw && raw.bySymbol) ? raw : null;
   } catch (_) { _priceHist = null; }
   return _priceHist;
 }
@@ -2110,7 +2226,6 @@ function _sharesAtISO(ticker, iso) {
 // حتى تعمل مع _computeTWR بلا تغيير.
 function _dailyPortfolioSeries() {
   if (!_priceHist || !_priceHist.bySymbol) return null;
-  if (_priceHist.marketCoverage && _priceHist.marketCoverage.covered !== _priceHist.marketCoverage.expected) return null;
   const tickers = [...new Set((_tx || []).map(t => t.ticker).filter(Boolean))];
   const covered = tickers.filter(t => _priceMapOf(t));
   if (!covered.length) return null;
@@ -2533,11 +2648,40 @@ function _returnsData() {
   // ويُعلَن عددُه. إدخال رأس المال في المقام وإخراج الأصل منه كسرٌ لتعريف
   // IRR نفسه، لا نقصُ دقّة.
   // ══════════════════════════════════════════════════════════════════
-  const xirr = _portfolioReturn?.value == null ? null : _portfolioReturn.value / 100;
+  const _openPos  = getPositionData().open || [];
+  const _pricedTk = new Set(_openPos.filter(p => p.marketValue != null).map(p => p.ticker));
+  const _unpriced = _openPos.filter(p => p.marketValue == null).map(p => p.ticker);
+  const _inXirr   = (tk) => _pricedTk.has(tk) || !_openPos.some(p => p.ticker === tk);
+
+  const flows = [];
+  (_tx || []).forEach(t => {
+    if (!t.date || !_inXirr(t.ticker)) return;
+    if (t.type === 'buy')       flows.push({ date: parseDateLocal(t.date), amount: -(+t.total || 0) });
+    else if (t.type === 'sell') flows.push({ date: parseDateLocal(t.date), amount:  (+t.total || 0) });
+  });
+  // `dividendFlowDate` هي التعريف الواحد لتاريخ التوزيعة داخل XIRR عبر المشروع
+  // (utils.js): قراءة محلية، واحتياطي أول الشهر من سنة/شهر، وإسقاط المُعلَن
+  // بتاريخ صرفٍ قادم لم يُستلَم. كتابةُ منطقٍ موازٍ هنا تعني رقمين لسؤال واحد.
+  const _now = new Date();
+  (_divs || []).forEach(d => {
+    if (!_inXirr(d.ticker)) return;
+    const dt = dividendFlowDate(d, _now);
+    if (dt) flows.push({ date: dt, amount: +d.amount || 0 });
+  });
+  const mktValue = _openPos.reduce((a, p) => a + (+p.marketValue || 0), 0);
+  if (mktValue > 0) flows.push({ date: new Date(), amount: mktValue });
+  // ⚠️ `computeXIRR` ترجع **نسبة مئوية** (`r * 100`) لا كسراً — كما تستعملها
+  // جداول المراكز أعلاه (`p.xirr.toFixed(2) + '%'`). قسمتها هنا تُوحّد الوحدة
+  // مع TWR فيصحّ الضرب في 100 عند العرض. بلا هذا يظهر 12% رقماً هو **1202%**.
+  let xirr = null;
+  try {
+    const x = (flows.length >= 2) ? computeXIRR(flows) : null;
+    xirr = (typeof x === 'number' && isFinite(x)) ? x / 100 : null;
+  } catch (_) { xirr = null; }
 
   const cov = (typeof _dailyCoverage === 'function') ? _dailyCoverage() : null;
   return { ok: true, pts, first, last, years, total, byYear, xirr, spanDays,
-           coverage: cov, series, xirrExcluded: [] };
+           coverage: cov, series, xirrExcluded: _unpriced };
 }
 
 // عائد مدى بين نقطتَي مؤشر — يُستعمل للمدى المخصّص
@@ -2821,10 +2965,6 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
     _holdings = data.holdings;
     _divs = data.dividends;
     _cf = data.cashflows;
-    _portfolioReturn = FinancialData.returnMetric({ holdings: _holdings, transactions: _tx, dividends: _divs,
-      cash: data.cashForReturn, cashflows: _cf, solve: computeXIRR }, data.transactionCoverage);
-    _performanceFinancial = FinancialData.fromSources(data.holdings, data.issuerSources,
-      { dividends: data.dividendRecords, transactions: data.transactions, transactionCoverage: data.transactionCoverage });
     _snapshots = data.snapshots;
     _priceHist = data.priceHistory;
     _positionCache = _monthlyDataCache = _entryVal = null;
@@ -2841,7 +2981,6 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
       risk: _computeRiskMetrics(),
       drawdown: sortedSnaps.length >= 2 ? drawdownData(twrMap, sortedSnaps) : null,
       riskBasis: daily ? 'الأسعار اليومية' : 'لقطات مكوّن الأسهم',
-      riskThrough: sortedSnaps.at(-1)?.date ?? null,
       dividendMetrics: renderDividendMetrics(true),
       behavioral: renderBehavioralAudit(true),
       entry: { ...entry, skippedTk: Object.fromEntries(

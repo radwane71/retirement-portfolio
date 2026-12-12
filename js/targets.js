@@ -351,28 +351,8 @@ function renderReviewState(kind) {
   if (noteEl) noteEl.innerHTML = parts.join(' · ');
 }
 
-let targetDecisionData = null;
-function setTargetDecisionData(sources, valuations, quotes = {}) {
-  if (!sources) { targetDecisionData = null; return; }
-  const weights = FinancialEngine.marketWeights(holdings, FinancialData.day());
-  const latest = Object.fromEntries(valHistNewestFirst(valuations).reverse().map(v =>
-    [String(v.inputs?.ticker || '').trim().toUpperCase(), v]));
-  const held = new Set(holdings.map(h => h.ticker));
-  const planned = userStocks.filter(h => !held.has(h.ticker)).map(h => ({ ...h, ...quotes[h.ticker] }));
-  const context = Object.fromEntries([...holdings, ...planned].map(h => {
-    const weight = weights ? (held.has(h.ticker) ? weights.byTicker[h.ticker] : 0) : null;
-    const v = latest[h.ticker];
-    const ts = v && valEntryStamp({ date: v.date });
-    return [h.ticker, { weightAllowed: weight != null && stockTargets[h.ticker] != null &&
-      weight < stockTargets[h.ticker] && weight < tgCapOf(h.ticker),
-      deferredExit: Boolean(tgDeferredExits[h.ticker]),
-      valuation: ts && Date.now() >= ts && Date.now() - ts <= TG_VAL_STALE_DAYS * 86400000 &&
-        !v.results?.fairValueUnreliable ? v : null }];
-  }));
-  targetDecisionData = FinancialData.decisionInputs(holdings, sources, context, planned);
-}
 async function loadAll() {
-  const [usRes, hRes, stRes, secRes, taskRes, engRes, issuerSources] = await Promise.all([
+  const [usRes, hRes, stRes, secRes, taskRes, engRes] = await Promise.all([
     supabaseClient.from('user_stocks').select('*').order('ticker'),
     supabaseClient.from('holdings').select('*'),
     supabaseClient.from('stock_targets').select('*'),
@@ -383,7 +363,6 @@ async function loadAll() {
       .order('updated_at', { ascending: false }).order('created_at', { ascending: false }),
     // أعلام «قيادي» — نفس مصدر محرّك القرار؛ تُستخدم لعرض السقف الصحيح (7% أو 12%)
     loadUserSetting('decision_engine_v1').catch(() => ({})),
-    FinancialData.issuer(supabaseClient),
   ]);
 
   // ══════════════════════════════════════════════════════════════════
@@ -455,9 +434,7 @@ async function loadAll() {
   // السجل مرتّب بالأحدث أولاً (unshift)، فأول عملية نصادفها لكل رمز هي الأحدث.
   try { tgDeferredExits = (await loadUserSetting('deferred_exits_v1')) || {}; }
   catch (_) { tgDeferredExits = {}; }
-  const valuations = await loadUserSetting('valuation_history_v1').catch(() => []);
-  readTargetValuations(valuations);
-  setTargetDecisionData(issuerSources, valuations, await FinancialData.plannedQuotes(supabaseClient, holdings, userStocks));
+  readTargetValuations(await loadUserSetting('valuation_history_v1').catch(() => []));
 
   renderStockTargets();
   renderSectorTargets();
@@ -871,7 +848,6 @@ function renderStockTargets() {
 // ── رسم جدول القطاعات ──────────────────────────────────────
 function renderSectorTargets() {
   const tbody = document.getElementById('sector-targets-tbody');
-  const currentWeightsKnown = targetDecisionData == null || !!FinancialEngine.marketWeights(holdings, FinancialData.day());
 
   // القطاعات الظاهرة: من holdings.sector (ما أدخله المستخدم) + أي أهداف محفوظة
   const sectorSet = new Set([
@@ -936,14 +912,13 @@ function renderSectorTargets() {
         ${capBreachTgt ? `<div class="mini-warn" title="هدف القطاع يتجاوز السقف الدستوري ${TG_CAP_SECTOR}% + سماح ${TG_SECTOR_BUFFER}%">⛔ هدف فوق السقف</div>` : ''}
       </td>
       <td class="wcell">
-        <div class="wcell-num num bold ${currentWeightsKnown ? al.cls : 'text-muted'}">${currentWeightsKnown ? current.toFixed(2) + '%' : 'غير مكتمل'}<span class="wcell-tgt small text-muted"> / هدف ${target ? target + '%' : '—'}</span></div>
-        ${currentWeightsKnown ? weightMeterHtml({
+        <div class="wcell-num num bold ${al.cls}">${current.toFixed(2)}%<span class="wcell-tgt small text-muted"> / هدف ${target ? target + '%' : '—'}</span></div>
+        ${weightMeterHtml({
           current, target, cap: TG_CAP_SECTOR, scale: _secScaleMax, state: al.state,
           title: `وزن القطاع ${current.toFixed(2)}% · الهدف ${target || 0}% · السقف الدستوري ${TG_CAP_SECTOR}% (+${TG_SECTOR_BUFFER} سماح)`,
-        }) : ''}
+        })}
       </td>
-      <td class="stcell">${currentWeightsKnown ? tagHtml(al.icon, al.label, al.state || '') +
-        (capBreachNow ? tagHtml('⛔', `فوق سقف ${TG_CAP_SECTOR}%`, 'bad') : '') : 'سعر السوق بحاجة إلى توثيق'}</td>
+      <td class="stcell">${tagHtml(al.icon, al.label, al.state || '')}${capBreachNow ? tagHtml('⛔', `فوق سقف ${TG_CAP_SECTOR}%`, 'bad') : ''}</td>
     </tr>`;
   }).join('');
 
@@ -955,8 +930,8 @@ function renderSectorTargets() {
   stfoot.innerHTML = `<tr class="tfoot-row">
     <td><strong class="small">الإجمالي</strong></td>
     <td class="small text-muted">الهدف: <span id="sector-target-sum">—</span></td>
-    <td class="num bold ${secCurrCls}">${currentWeightsKnown ? totalSecCurrentPct.toFixed(2) + '%' : 'غير مكتمل'}</td>
-    <td><span class="small text-muted">${!currentWeightsKnown ? '—' : Math.abs(totalSecCurrentPct - 100) < 0.1 ? '✅ يساوي 100%' : Math.abs(totalSecCurrentPct - 100) < 1 ? '≈ 100%' : totalSecCurrentPct < 100 ? 'بقي ' + (100 - totalSecCurrentPct).toFixed(2) + '%' : 'تجاوز بـ ' + (totalSecCurrentPct - 100).toFixed(2) + '%'}</span></td>
+    <td class="num bold ${secCurrCls}">${totalSecCurrentPct.toFixed(2)}%</td>
+    <td><span class="small text-muted">${Math.abs(totalSecCurrentPct - 100) < 0.1 ? '✅ يساوي 100%' : Math.abs(totalSecCurrentPct - 100) < 1 ? '≈ 100%' : totalSecCurrentPct < 100 ? 'بقي ' + (100 - totalSecCurrentPct).toFixed(2) + '%' : 'تجاوز بـ ' + (totalSecCurrentPct - 100).toFixed(2) + '%'}</span></td>
   </tr>`;
 
   // تحديث سهام الترتيب في الهيدر
@@ -1586,14 +1561,11 @@ function maintenancePositions() {
   return Object.entries(stockTargets).map(([ticker, weight]) => {
     const h = stockDetails.get(ticker) || {};
     let blockReason = '';
-    const quote = targetDecisionData?.[ticker]?.row.price.value;
-    const price = targetDecisionData ? quote : h.current_price;
     if (isBanned(ticker) || isNoAccumulate(ticker)) blockReason = 'السهم مستبعد من الشراء';
     else if (isZeroTarget(ticker) || taskMap[ticker] === 'liquidation' || tgDeferredExits[ticker]) blockReason = 'السهم ضمن خطة الخروج';
-    else if (tgSustainFailed(ticker)) blockReason = 'الاستدامة غير مكتملة أو لم تجتز المراجعة';
-    else if (targetDecisionData && !targetDecisionData[ticker]?.allowed) blockReason = 'الأهلية معلّقة · راجع التوزيعات والتقييم والسقف';
-    else if (tgPriorityOf(ticker, 0, price).blockedByZone) blockReason = 'السعر في منطقة تخفيف أو تصفية';
-    return { ...h, current_price: price, ticker, weight, blockReason };
+    else if (tgSustainFailed(ticker)) blockReason = 'لم يجتز بوابة الاستدامة';
+    else if (tgPriorityOf(ticker, 0, +h.current_price).blockedByZone) blockReason = 'السعر في منطقة تخفيف أو تصفية';
+    return { ...h, ticker, weight, blockReason };
   });
 }
 
@@ -1627,11 +1599,6 @@ function runRebalancing(review = null) {
   const includePlanned = _incPlannedEl ? _incPlannedEl.checked : true;
   const resultEl     = review ? {} : document.getElementById('reb-result');
   if (!resultEl) return;
-  if (targetDecisionData && !FinancialEngine.marketWeights(holdings, FinancialData.day())) {
-    if (review) return { budget, reason: 'أسعار السوق غير مكتملة' };
-    resultEl.textContent = 'حساب إعادة التوازن معلق لحين توثيق تواريخ أسعار السوق';
-    return;
-  }
 
   if (budget <= 0) {
     resultEl.innerHTML = `<div class="empty-state">
@@ -1686,10 +1653,8 @@ function runRebalancing(review = null) {
       const z   = stockZones[sk.ticker] || {};
       const tz  = taskZonesMap[sk.ticker] || {};
       const fv  = valuationLatest[sk.ticker]?.fairValueAvg;
-      const marketPrice = targetDecisionData?.[sk.ticker]?.row.price.value;
       let refPrice = 0, refSrc = '';
-      if (marketPrice != null)      { refPrice = marketPrice; refSrc = 'سعر سوقي مؤرخ'; }
-      else if (+z.entry_price > 0)   { refPrice = +z.entry_price; refSrc = 'سعر دخولك المستهدف'; }
+      if (+z.entry_price > 0)        { refPrice = +z.entry_price; refSrc = 'سعر دخولك المستهدف'; }
       else if (+tz.accumulate_at > 0){ refPrice = +tz.accumulate_at; refSrc = 'سعر التجميع من المهام'; }
       else if (+fv > 0)              { refPrice = +fv; refSrc = 'القيمة العادلة'; }
       const savedTarget = stockTargets[sk.ticker] || 0;
@@ -1697,7 +1662,6 @@ function runRebalancing(review = null) {
       const _ovrP       = tgOverrideStatus();              // م.31 — انظر التعليق عند المملوك
       const _wantsP     = savedTarget > capPct + 1e-9;
       const targetPct   = (_wantsP && !_ovrP.valid) ? capPct : savedTarget;
-      const zone = marketPrice != null ? tgPriorityOf(sk.ticker, targetPct, marketPrice) : null;
       return {
         ticker: sk.ticker, name: sk.name || sk.ticker, sector: sk.sector || '—',
         shares: 0, current_price: refPrice,
@@ -1707,14 +1671,14 @@ function runRebalancing(review = null) {
         overExpired: _wantsP && !_ovrP.valid,
         blueChip: tgIsBlueChip(sk.ticker),
         gap: targetPct,                       // الوزن 0 ⇒ الفجوة = الهدف كاملاً
-        inZone: marketPrice == null || (+z.entry_price > 0 && marketPrice <= +z.entry_price),
+        inZone: true,                         // لا سعر سوقي ⇒ لا فلتر منطقة شراء
         val: { score: 1, label: '⚪ بلا سعر سوقي', reason: 'سهم مخطّط — لا حكم سعري (§8)' },
         effScore: 1,
         // المخطّط: وزنه 0 فالعجز = هدفه كاملاً. مرجعه السعري لا يصلح
         // للحكم السعري (دوران منطقي)، فمُعامِل المنطقة محايد ويُعلَن.
         priority: tgPriorityOf(sk.ticker, targetPct, 0).priority * PLANNED_PRIORITY_BOOST,
         prWhy: tgPriorityOf(sk.ticker, targetPct, 0).why + ' × نيّة الدخول (1.15)',
-        cat: tgCategoryOf(sk.ticker), band: zone?.band ?? null, blockedByZone: zone?.blockedByZone === true,
+        cat: tgCategoryOf(sk.ticker), band: null, blockedByZone: false,
       };
     });
 
@@ -1783,13 +1747,10 @@ function runRebalancing(review = null) {
   const deferBlocked = _pool.filter(c => !c.blockedByZone && tgDeferredExits[c.ticker]);
   const sustainBlocked = _pool.filter(c => !c.blockedByZone && !tgDeferredExits[c.ticker]
                                         && _sustainFailed(c.ticker));
-  const evidenceBlocked = targetDecisionData ? _pool.filter(c => !c.blockedByZone && !tgDeferredExits[c.ticker]
-    && !_sustainFailed(c.ticker) && !targetDecisionData[c.ticker]?.allowed) : [];
   const candidates = _pool
     .filter(c => !c.blockedByZone)                         // م.55/4
     .filter(c => !tgDeferredExits[c.ticker])               // م.53/4
     .filter(c => !_sustainFailed(c.ticker))                // م.53/1 و55/1
-    .filter(c => !targetDecisionData || targetDecisionData[c.ticker]?.allowed)
     .filter(c => !entryFilter || c.inZone)                 // مرشِّح اختياري (أسعارك في المهام)
     // م.54 — الترتيب بالنقاط. عند التساوي تفصل درجة أسعارك (effScore).
     .sort((a, b) => (b.priority - a.priority) || (b.effScore - a.effScore));
@@ -1863,8 +1824,7 @@ function runRebalancing(review = null) {
     + (overCapList.length ? ` · <b>${overCapList.length} سهماً هدفه فوق سقف فئته</b> (تجاوز ساري — م.31)` : '')
     + (zoneBlocked.length ? ` · <b>${zoneBlocked.length} سهماً في منطقة 🟡/🔴</b> (${zoneBlocked.map(c => esc(c.ticker)).join('، ')}) — ممنوع توجيه سيولة إليه (م.55/4)` : '')
     + (deferBlocked.length ? ` · <b>${deferBlocked.length} سهماً في قائمة الخروج المؤجل</b> (${deferBlocked.map(c => esc(c.ticker)).join('، ')}) — لا يُضخّ في سهم تنتظر خروجه (م.53/4)` : '')
-    + (sustainBlocked.length ? ` · <b>${sustainBlocked.length} سهماً لم يجتز بوابة الاستدامة</b> (${sustainBlocked.map(c => esc(c.ticker)).join('، ')})` : '')
-    + (evidenceBlocked.length ? ` · <b>${evidenceBlocked.length} سهماً أهليته معلّقة</b> (${evidenceBlocked.map(c => esc(c.ticker)).join('، ')})` : '')
+    + (sustainBlocked.length ? ` · <b>${sustainBlocked.length} سهماً فشل بوابة الاستدامة</b> (${sustainBlocked.map(c => esc(c.ticker)).join('، ')}) — ممنوع توجيه سيولة إليه (م.53/1 و55/1)` : '')
     + (() => {
         // م.12 و55 — يُعلَن الاستبعاد ولا يختفي السهم بصمت (م.20 في الروح)
         const b = [...holdings, ...userStocks].map(x => x.ticker)
@@ -2329,7 +2289,6 @@ if (/(?:^|\/)settings\.html$/.test(location.pathname)) {
       stockZones[task.ticker] = { entry_price: zone.entry_price, exit_price: zone.exit_price };
     }
     readTargetValuations(data.valuations);
-    setTargetDecisionData(data.issuerSources, data.valuations, data.plannedQuotes);
     tgReviewDates = data.overrideDates || {};
     const planned = +data.retGoal?.planned_monthly;
     const budget = planned > 0 ? planned : MONTHLY_INJECTION;

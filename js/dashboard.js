@@ -308,12 +308,9 @@ async function refreshPrices(silent = false) {
       if (json.prices) {
         holdings.forEach(h => {
           // AUDIT-FIX (2026-07): لا تدُس السعر اليدوي (price_manual) بالتحديث التلقائي
-          if (json.prices[h.ticker] != null && !h.price_manual && json.appliedTickers?.includes(h.ticker)) {
+          if (json.prices[h.ticker] != null && !h.price_manual) {
             h.current_price = json.prices[h.ticker];
-            h.price_as_of = json.marketDates?.[h.ticker] ?? null;
-            h.price_market_at = json.marketTimes?.[h.ticker] ?? null;
-            h.price_updated_at = json.fetchedAt || nowISO;
-            _priceTimestamps[h.ticker] = h.price_updated_at;
+            _priceTimestamps[h.ticker] = nowISO;   // ← سجّل وقت التحديث
           }
         });
         _savePriceTimestamps();
@@ -468,12 +465,10 @@ async function loadAllData() {
   // Promise.all مع try/catch — فشل أي استعلام يُوقف التحميل
   // نستخدم allSettled لتلقي نتائج جزئية بدل الفشل الكامل الصامت
   const results = await Promise.allSettled([
-    FinancialData.portfolioTable(supabaseClient, 'holdings').then(r => ({
-      ...r, data: r.data?.sort((a, b) => a.ticker.localeCompare(b.ticker)),
-    })),
-    FinancialData.portfolioTable(supabaseClient, 'transactions'),
-    FinancialData.portfolioTable(supabaseClient, 'dividends'),
-    FinancialData.portfolioTable(supabaseClient, 'cashflow_entries'),
+    supabaseClient.from('holdings').select('*').order('ticker'),
+    supabaseClient.from('transactions').select('type, total, shares, price, commission, vat, ticker, date').eq('is_archived', false),
+    supabaseClient.from('dividends').select('amount, year, month, date, ticker').eq('is_archived', false),
+    supabaseClient.from('cashflow_entries').select('type, amount, date').eq('is_archived', false),
     // AUDIT-FIX 2026-08: نجلب notes + نافذة أوسع لتفضيل أحدث لقطة يدوية (اللقطة
     // التلقائية جزئية: أسهم+نقد+عقار فقط)، مع count حقيقي لعدد اللقطات
     supabaseClient.from('net_worth_snapshots').select('total_value, date, notes', { count: 'exact' }).order('date', { ascending: false }).limit(24),
@@ -515,8 +510,6 @@ async function loadAllData() {
   }
 
   holdings = rH.data || [];
-  const issuerSources = await FinancialData.issuer(supabaseClient);
-  const transactionCoverage = await FinancialData.portfolioEvidence(supabaseClient);
 
   // المهام اليدوية الفعّالة لكل سهم (أحدث مهمة لكل رمز)
   stockTaskMap = {};
@@ -619,7 +612,54 @@ async function loadAllData() {
   const totalGrantTickers = Object.keys(grantMap).length;
 
   // ── ر/خ المحقق من البيع (دقيق بعد الرسوم) ────────────────
-  const realizedPnL = FinancialEngine.realizedPnl(FinancialEngine.ledger(txRows, FinancialData.day()));
+  // F-6: WAC زمني — نمشي على المعاملات بترتيبها التاريخي ونستخدم متوسط التكلفة
+  // وقت كل عملية بيع (لا متوسط نهائي يشمل مشتريات لاحقة). مطابق لمنهج
+  // transactions.js (renderTxStats) لضمان توافق الرقم بين الصفحتين.
+  //   • تكلفة الشراء (t.total) تشمل العمولة + الضريبة
+  //   • أسهم المنح تُضاف بتكلفة صفر فتخفض المتوسط (WAC حقيقي)
+  //   • t.total للبيع = القيمة − العمولة − الضريبة (صافي ما دخل جيبك)
+  let realizedPnL = 0;
+  {
+    // AUDIT-FIX 2026-08: السجلات بلا تاريخ توضع في نهاية الترتيب صراحة
+    // (كانت المقارنة NaN فتترك موضعها غير محدد)
+    // ⚠️ التاريخ وحده لا يكفي: معاملتان في اليوم نفسه ترتيبهما غير محدَّد،
+    // وإن سبق البيعُ شراءَه صار متوسط التكلفة صفراً و**كامل عائد البيع
+    // ربحاً محقَّقاً**. القاعدة المحاسبية: الاقتناء قبل التصرّف — لا يُباع
+    // ما لم يُملَك بعد. (نفس ترتيب `txSortForWAC` في js/transactions.js.)
+    const _txRank = { buy: 0, grant: 0, sell: 1 };
+    const sortedTx = txRows.slice().sort((a, b) => {
+      if (!a.date && !b.date) return 0;
+      if (!a.date) return 1;
+      if (!b.date) return -1;
+      return (new Date(a.date) - new Date(b.date))
+          || ((_txRank[a.type] ?? 0) - (_txRank[b.type] ?? 0))
+          || String(a.created_at || '').localeCompare(String(b.created_at || ''))
+          || String(a.id || '').localeCompare(String(b.id || ''));
+    });
+    const costMap  = {}; // ticker → { shares, totalCost (شاملة عمولة + ضريبة) }
+    sortedTx.forEach(t => {
+      if (!costMap[t.ticker]) costMap[t.ticker] = { shares: 0, totalCost: 0 };
+      const m = costMap[t.ticker];
+      if (t.type === 'buy') {
+        m.totalCost += +t.total;
+        m.shares    += +t.shares;
+      } else if (t.type === 'grant') {
+        m.shares    += +t.shares;            // منحة: تكلفة صفر
+      } else if (t.type === 'sell') {
+        // ⚠️ البيع يُقَصّ على المملوك — كماً **وعائداً معاً**. كان العدد بلا
+        // قصّ، فبيعُ 150 من 100 مملوكة يسجّل ربح خمسين سهماً لا تملكها.
+        // (`syncHoldingsFromTx` في هذا الملف نفسه تقصّ — كان الملف يناقض نفسه.)
+        const sellShares      = Math.min(+t.shares, m.shares);
+        const sellRatio       = (+t.shares > 0) ? sellShares / +t.shares : 0;
+        const avgCostPerShare = m.shares > 0 ? m.totalCost / m.shares : 0;
+        const costOfSold      = avgCostPerShare * sellShares;
+        realizedPnL += (+t.total) * sellRatio - costOfSold;
+        // خصم التكلفة بعدد الأسهم (لا بالنسبة) — مطابق recomputeHoldingFromTx
+        m.totalCost = Math.max(0, m.totalCost - costOfSold);
+        m.shares    = Math.max(0, m.shares - sellShares);
+      }
+    });
+  }
 
   // ── القيمة السوقية والتكلفة ──────────────────────────────
   const totalValue = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
@@ -776,15 +816,180 @@ async function loadAllData() {
   // لكل سهم في الحيازات: (آخر دفعة ÷ أسهم وقتها) × الدورية × الأسهم الحالية
   // AUDIT-FIX (2026-07): نبني أيضاً fwdByTicker (دخل متوقع لكل رمز) ليستخدمه
   // كرت «الدخل حسب القطاع» بتوزيعات فعلية بدل التوزيع بنسبة القيمة السوقية.
+  const fwdByTicker = {};
+  let _fwdStale = [];          // الأسهم المستبعَدة لانقطاع التوزيع (تُعرض في شرح الكرت)
+  const fwdProjected = (() => {
+    const divDate = d => {
+      if (d.date) return d.date;
+      const mo = String(d.month || 1).padStart(2, '0');
+      return `${d.year || new Date().getFullYear()}-${mo}-01`;
+    };
 
-  const financial = FinancialData.fromSources(holdings, issuerSources, { dividends: divRows, transactions: txRows, transactionCoverage });
-  const fwdProjected = financial.metrics.forward.value;
-  const divYieldFwd = financial.metrics.forwardYoc.value;
-  const fwdByTicker = Object.fromEntries(financial.rows.filter(r => r.forward != null).map(r => [r.ticker, r.forward]));
-  const _fwdStale = [];
-  const xirrMetric = FinancialData.returnMetric({ holdings, cash: rCash.data?.amount,
-    transactions: txRows, dividends: divRows, cashflows: rCf.data, solve: computeXIRR }, transactionCoverage);
-  const xirr = xirrMetric.value;
+    // I-2: build sorted shares timeline per ticker once (O(N)) — avoid O(N×M) sharesAt calls
+    const tickerTimeline = {};
+    txRows.forEach(t => {
+      if (!t.date) return;
+      if (!tickerTimeline[t.ticker]) tickerTimeline[t.ticker] = [];
+      tickerTimeline[t.ticker].push({ date: t.date, type: t.type, shares: +t.shares });
+    });
+    Object.values(tickerTimeline).forEach(arr =>
+      arr.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+    );
+
+    const sharesAt = (ticker, dateStr) => {
+      const rows = tickerTimeline[ticker] || [];
+      let s = 0;
+      for (const r of rows) {
+        if (r.date > dateStr) break;
+        if (r.type === 'buy' || r.type === 'grant') s += r.shares;
+        // القصّ عند كل بيع لا في النهاية — «شراء 100 → بيع 150 → شراء 30»
+        // تساوي 30 سهماً لا صفراً (نفس منهج walkWAC في utils.js)
+        else if (r.type === 'sell') s = Math.max(0, s - (+r.shares || 0));
+      }
+      return Math.max(0, s);
+    };
+
+    // تاريخ سجل التوزيع بالمللي ثانية (منتصف الليل محلياً) — يطابق dividends.js
+    const tsOf = ds => {
+      const p = (typeof parseDateLocal === 'function') ? parseDateLocal(ds) : null;
+      return p ? p.getTime() : new Date(ds).getTime();
+    };
+
+    let total = 0;
+    const staleList = [];
+    holdings.forEach(h => {
+      if (+h.shares <= 0) return;
+      const tickerDivs = divRows
+        .filter(d => d.ticker === h.ticker)
+        .sort((a, b) => divDate(a).localeCompare(divDate(b)));
+      if (!tickerDivs.length) return;
+
+      // بناء سلسلة الـ DPS لكل دفعة (المبلغ ÷ الأسهم وقت الدفعة) بالترتيب الزمني
+      // نحتفظ بالتاريخ مع كل نقطة — لازم لنافذة الاثني عشر شهراً
+      const dpsSeries = [];
+      let lastValidDate = null;
+      for (let i = 0; i < tickerDivs.length; i++) {
+        const dt = divDate(tickerDivs[i]);
+        const sh = sharesAt(h.ticker, dt);
+        if (sh >= 0.001) {
+          dpsSeries.push({ dps: +tickerDivs[i].amount / sh, date: dt });
+          lastValidDate = dt;
+        }
+      }
+      // م.22 — إعادة بيان المنحة قبل جمع نافذة الاثني عشر شهراً.
+      // بلا هذا: البسط بأساس ما قبل المنحة والمقام بأسهم اليوم ⇒ سابقة
+      // الرياض 1:3 تعطي 1,866 ر.س بدل 1,400 (+33%) على دخلٍ لم يتغيّر.
+      applyGrantRestatement(dpsSeries, grantRestateFactors(
+        (tickerTimeline[h.ticker] || []).filter(x => x.type === 'grant'),
+        d => sharesAt(h.ticker, d)));
+
+      // L-3: use median inter-dividend gap for frequency — robust to skipped dividends
+      // (يُحسب قبل الاحتياطي لأن الاحتياطي يحتاجه لتفادي مضاعفة الدخل)
+      let freq = 1;
+      // AUDIT-FIX 2026-08-22: التعريف الموحَّد في utils.js — بحارس يمنع قلب
+      // موزّع سنوي إلى «شهري» بسبب تسجيلين متقاربين.
+      freq = inferDividendFrequency(tickerDivs.map(divDate));
+
+      // DPS السنوي المتوقع = مجموع DPS آخر 12 شهراً (قرار المالك 2026-08).
+      // كان: دفعة واحدة (وسيط أو آخر دفعة) × الدورية — وهو يفترض تساوي الدفعات،
+      // فيضخّم النمط السعودي الشائع (مرحلي صغير + ختامي كبير) حتى +129%، ويتذبذب
+      // ±20% لنفس السهم حسب شهر فتح الصفحة رغم ثبات سياسة الشركة. مجموع الاثني
+      // عشر شهراً يعطي الرقم نفسه في كل الحالات بلا فروع اتجاه.
+      // احتياطي للموزّع السنوي الذي دفعته الأخيرة تجاوزت 12 شهراً ولمّا يُعدّ منقطعاً:
+      // مجموع آخر دورة كاملة (آخر freq دفعة).
+      // ⚠️ هذا المنطق مطابق حرفياً لـ _projectedAnnualIncome في js/dividends.js —
+      // أي تعديل هنا يجب أن يُطبَّق هناك (وإلا اختلف رقم اللوحة عن صفحة الأرباح).
+      let dps, lastDivDate;
+      if (dpsSeries.length) {
+        // AUDIT-FIX (2026-08-18): النافذة كانت مفتوحة من الأعلى، فتوزيع مُعلَن
+        // ومُسجَّل بتاريخ صرف قادم (يُسجَّل في أغسطس ويُصرف في سبتمبر) كان يدخل
+        // «آخر 12 شهراً» قبل أن يُستلَم — أي 13 شهراً من التوزيعات في نافذة 12.
+        // النافذة الآن مغلقة عند اليوم، والمُعلَن القادم يُعرض على حدة.
+        const cutoff = Date.now() - 365 * 86400000, nowTs = Date.now();
+        const ttmDps = dpsSeries
+          .filter(p => { const t = tsOf(p.date); return t >= cutoff && t <= nowTs; })
+          .reduce((s, p) => s + p.dps, 0);
+        if (ttmDps > 0) {
+          dps = ttmDps / freq;              // يُضرب بـ freq لاحقاً → المجموع كما هو
+        } else {
+          dps = dpsSeries.slice(-freq).reduce((s, p) => s + p.dps, 0) / freq;
+        }
+        lastDivDate = lastValidDate;
+      } else {
+        // اشترى السهم بعد كل توزيعاته المسجّلة — نقدّر من التوزيعات المسجّلة (لا
+        // الإجمالي الكلي الذي يضخّم بتراكم السنوات).
+        // AUDIT-FIX (يطابق dividends.js): قسمة «مجموع آخر سنة ÷ freq» تفترض السنة
+        // مكتملة — سنة جزئية كانت تُقسم على freq كاملة فينخفض DPS. الحل: آخر سنة
+        // مكتملة (< السنة الجارية) إن وُجدت؛ وإلا تُسنّى الدفعات الجزئية بعددها
+        // الفعلي: DPS للفترة = المجموع ÷ الأسهم ÷ عدد الدفعات.
+        const lastDiv = tickerDivs[tickerDivs.length - 1];
+        lastDivDate   = divDate(lastDiv);
+        const curYear = new Date().getFullYear();
+        const yearOf  = d => +d.year || new Date(divDate(d)).getFullYear();
+        const completeYears = tickerDivs.map(yearOf).filter(y => y < curYear);
+        if (completeYears.length) {
+          const lastFullYear  = Math.max(...completeYears);
+          const fullYearTotal = tickerDivs
+            .filter(d => yearOf(d) === lastFullYear)
+            .reduce((s, d) => s + +d.amount, 0);
+          dps = fullYearTotal > 0
+            ? fullYearTotal / +h.shares / freq
+            : +lastDiv.amount / +h.shares;
+        } else {
+          const lastYear     = Math.max(...tickerDivs.map(yearOf));
+          const partialDivs  = tickerDivs.filter(d => yearOf(d) === lastYear);
+          const partialTotal = partialDivs.reduce((s, d) => s + +d.amount, 0);
+          dps = partialTotal > 0 && partialDivs.length
+            ? partialTotal / +h.shares / partialDivs.length
+            : +lastDiv.amount / +h.shares;
+        }
+      }
+      if (!(dps > 0)) return;
+
+      const projected = dps * freq * +h.shares;
+
+      // AUDIT-FIX (2026-08): «الدخل المتوقع» كان يُسقط دخلاً كاملاً لسهم توقّف عن
+      // التوزيع منذ سنوات. سهم قطع توزيعه = «فشل بوابة الاستدامة» في الدستور
+      // (§4 الفلتر 1) فلا يجوز بناء دخل تقاعدي متوقَّع عليه. القاعدة: تجاوز 1.75
+      // ضعف دورته المعتادة بلا توزيع = فوّت دورة كاملة مع مهلة → يُستبعد من
+      // المجموع ويُعلَن صراحةً (§8: لا إسقاط صامت).
+      const daysSinceDiv = lastDivDate
+        ? Math.floor((Date.now() - tsOf(lastDivDate)) / 86400000)
+        : null;
+      const staleAfter = dividendStaleDays(freq);
+      const isStale    = daysSinceDiv != null && daysSinceDiv > staleAfter;
+
+      if (isStale) {
+        staleList.push({ ticker: h.ticker, name: h.name || h.ticker, projected, daysSinceDiv, lastDivDate });
+        return;                       // لا يدخل fwdByTicker ولا المجموع
+      }
+
+      fwdByTicker[h.ticker] = projected;
+      total += projected;
+    });
+    _fwdStale = staleList;
+    return total;
+  })();
+  const divYieldFwd = costBasis > 0 ? fwdProjected / costBasis * 100 : 0;
+
+  // ── XIRR — العائد الداخلي السنوي الحقيقي ─────────────────
+  // التدفقات: شراء = خروج (−)، بيع = دخول (+)، توزيعات = دخول (+)
+  // القيمة النهائية = القيمة السوقية للأسهم اليوم (كأنها بيعت)
+  const cashflows = [];
+  txRows.forEach(t => {
+    if (t.type === 'buy')  cashflows.push({ date: new Date(t.date), amount: -(+t.total) });
+    if (t.type === 'sell') cashflows.push({ date: new Date(t.date), amount: +(+t.total) });
+    // grant: total=0 — لا تدفّق نقدي
+  });
+  divRows.forEach(d => {
+    // AUDIT-FIX 2026-08-21 (#44): تعريف واحد لتاريخ التوزيعة داخل XIRR عبر المشروع
+    // كله — utils.js/dividendFlowDate. يشمل: قراءة محلية، احتياطي أول الشهر من
+    // سنة/شهر، إسقاط الشهر المجهول بلا تقدير، وإسقاط التوزيع المُعلَن غير المصروف.
+    const dt = dividendFlowDate(d, _today);
+    if (dt) cashflows.push({ date: dt, amount: +d.amount });
+  });
+  if (totalValue > 0) cashflows.push({ date: new Date(), amount: totalValue });
+  const xirr = computeXIRR(cashflows);
 
   // ── تركيز السهم الواحد — مخاطرة مباشرة على محفظة التقاعد ──────
   // أكبر مركز كنسبة % من قيمة الأسهم، ووزن أكبر 5 مراكز مجتمعة. بيانات holdings صحيحة قطعاً.
@@ -862,7 +1067,7 @@ async function loadAllData() {
     totalDivAll,     yearDiv,     yearDivHeld,
     divYieldYear,    divYieldAll,
     divYieldAnn, divYieldYOC, divYieldMarket, divYieldFwd,
-    fwdProjected, fwdByTicker, fwdStale: _fwdStale, ttmDiv, xirr, financial, xirrMetric,
+    fwdProjected, fwdByTicker, fwdStale: _fwdStale, ttmDiv, xirr,
     totalValue, costBasis,
     annualizedYearDiv, daysElapsed, daysInYear, denomAnn,
     annBasis: _annBasis, divDeclaredPending: _divDeclaredPending,
@@ -948,15 +1153,7 @@ function switchYieldTab(tab) {
     document.getElementById('tab-yield-' + t)?.classList.toggle('mini-tab-active', t === tab);
   });
 
-  if (tab !== 'ann' && s.financial) {
-    const key = { yoc: 'ttmYoc', market: 'ttmYield', fwd: 'forwardYoc' }[tab];
-    const metric = s.financial.metrics[key];
-    setText('yield-tab-label', FinancialData.names[key]);
-    const label = FinancialData.statusLabel[metric.status];
-    setText('stat-div-yield', metric.value == null ? label : metric.value.toFixed(2) + '%');
-    setText('stat-div-yield-sub', 'التغطية ' + (100 * metric.coverage).toFixed(1) + '%');
-    return;
-  }
+  const yr = s.yr || new Date().getFullYear();
 
   if (tab === 'ann') {
     setText('yield-tab-label', 'العائد المُسنوى — السنة الجارية');
@@ -1135,7 +1332,7 @@ function renderStats() {
     if (s.xirr == null) {
       xirrEl.textContent = '—';
       xirrEl.className = 'value num text-muted';
-      setText('stat-xirr-sub', 'غير مكتمل · تحقق من تاريخ الأسعار والتدفقات والنقد');
+      setText('stat-xirr-sub', 'يحتاج معاملات شراء وبيع/توزيعات');
     } else {
       const _m = assessMetricMaturity('return', s.mCtx);
       xirrEl.innerHTML = (s.xirr >= 0 ? '+' : '') + s.xirr.toFixed(2) + '%' + maturityBadge(_m.level, _m.reason);
@@ -1146,7 +1343,7 @@ function renderStats() {
         const subEl = g('stat-xirr-sub');
         if (subEl) subEl.style.color = 'var(--danger)';
       } else {
-        setText('stat-xirr-sub', `سنوياً · ${FinancialData.statusLabel[s.xirrMetric?.status] || 'غير مكتمل'}`);
+        setText('stat-xirr-sub', 'سنوياً — يشمل التوقيت والتوزيعات');
         const subEl = g('stat-xirr-sub');
         if (subEl) subEl.style.color = '';
       }
@@ -1154,16 +1351,14 @@ function renderStats() {
   }
 
   // الدخل التوزيعي المتوقع — Forward Projected (الأدق للمحافظ النامية)
-
-  const fwdIncome = s.fwdProjected;
-  const coverage = s.financial?.metrics.forward.coverage ?? 0;
-  setText('stat-fwd-income', fwdIncome == null ? 'غير مكتمل' : formatSAR(fwdIncome));
-  setText('stat-fwd-income-sub', fwdIncome == null ? `Forward · التغطية ${(100 * coverage).toFixed(1)}%`
-    : `Forward · ≈ ${formatSAR(fwdIncome / 12)}/شهر`);
-  const financialView = g('financial-metrics');
-  if (financialView && s.financial) financialView.innerHTML = FinancialData.view({
-    ...s.financial, metrics: { ...s.financial.metrics, xirr: s.xirrMetric },
-  });
+  const fwdIncome  = s.fwdProjected || 0;
+  const ttmIncome  = s.ttmDiv || 0;
+  setText('stat-fwd-income', formatSAR(fwdIncome || ttmIncome));
+  const fwdYield = costBasis > 0 ? (fwdIncome || ttmIncome) / costBasis * 100 : 0;
+  const fwdNote  = fwdIncome > 0
+    ? `Forward · ≈ ${formatSAR(fwdIncome/12)}/شهر · ${fwdYield.toFixed(2)}%`
+    : `TTM · ≈ ${formatSAR(ttmIncome/12)}/شهر · ${fwdYield.toFixed(2)}%`;
+  setText('stat-fwd-income-sub', fwdNote);
 
   // إجمالي الأصول الاستثمارية
   const sukukTotal  = getSukukActiveTotal();
@@ -1173,15 +1368,11 @@ function renderStats() {
   // تغطية الدخل السلبي للمصاريف
   const goal = getRetirementGoal();
   const coverEl = g('stat-passive-cover');
-  if (coverEl && fwdIncome == null) {
-    coverEl.textContent = 'غير مكتمل';
-    setText('stat-passive-cover-sub', 'يتطلب تغطية موثقة لمؤشر Forward');
-    setHtml('stat-passive-cover-tag', '');
-  } else if (coverEl) {
+  if (coverEl) {
     if (goal.monthly > 0) {
       // AUDIT-FIX 2026-08: نفس fallback كرت الدخل (Forward ثم TTM) — كانت التغطية
       // تظهر 0% رغم وجود دخل TTM فعلي عند غياب Forward
-      const monthlyIncome = (fwdIncome) / 12;
+      const monthlyIncome = (fwdIncome || ttmIncome) / 12;
       const coverPct = goal.monthly > 0 ? monthlyIncome / goal.monthly * 100 : 0;
       coverEl.textContent = coverPct.toFixed(1) + '%';
       coverEl.className = 'value num ' + (coverPct >= 100 ? 'text-success' : coverPct >= 25 ? 'text-accent' : 'text-muted');
@@ -1335,12 +1526,6 @@ function showStockAlertDetail(ticker) {
 
 function renderPortfolioHealthCard() {
   const el = document.getElementById('portfolio-health-card');
-  if (el && window._ds?.financial && (window._ds.financial.metrics.forward.value == null ||
-      !FinancialEngine.marketWeights(holdings, FinancialData.day()))) {
-    el.style.display = '';
-    el.textContent = 'درجة صحة المحفظة غير مكتملة · يلزم توثيق الدخل المتوقع وأسعار السوق';
-    return;
-  }
   if (!el) return;
 
   const totalVal = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
@@ -1376,7 +1561,7 @@ function renderPortfolioHealthCard() {
 
   // ── 3. التوزيعات vs الهدف ──────────────────────────────────
   // AUDIT-FIX 2026-08: fallback إلى TTM عند غياب Forward — يطابق كرت الدخل ونافذة ⓘ
-  const fwdMonthly = s.fwdProjected == null ? null : s.fwdProjected / 12;
+  const fwdMonthly    = (s.fwdProjected || s.ttmDiv || 0) / 12;
   const monthlyTarget = goal.monthly || 0;
 
   // ── 4. التوافق مع هدف الاستقلال المالي ──────────────────────
@@ -1469,9 +1654,7 @@ function renderPortfolioHealthCard() {
 
   // بُعد C: تغطية الدخل الشهري — واعٍ بالمسار (لا يُجرّم محفظة نامية على المسار)
   let cScore, cLabel, cDetail;
-  if (fwdMonthly == null) {
-    cScore = 'gray'; cLabel = 'غير مكتمل'; cDetail = 'تغطية بيانات Forward غير مكتملة';
-  } else if (!monthlyTarget) {
+  if (!monthlyTarget) {
     cScore = 'gray';   cLabel = 'هدف غير محدد';
     cDetail = `دخل متوقع ${formatSAR(fwdMonthly)}/شهر — حدد هدف FIRE لمقارنة التقدم`;
   } else {
@@ -1578,7 +1761,7 @@ function renderPortfolioHealthCard() {
     tips.push({ lvl:'blue',   txt: `لم تحدد أهداف أوزان بعد — تحديد وزن لكل سهم يجعل قرارات الشراء والبيع أكثر انضباطاً وأقل عاطفية` });
 
   // T6: التوزيعات
-  if (monthlyTarget > 0 && fwdMonthly != null && fwdMonthly < monthlyTarget * 0.4) {
+  if (monthlyTarget > 0 && fwdMonthly < monthlyTarget * 0.4) {
     // ⚠️ «حجم المحفظة المطلوب» يُقاس بريالٍ **سوقي**، فمقامه العائد السوقي
     // (الدخل ÷ القيمة السوقية) لا العائد على التكلفة. و`divYieldFwd` مقامه
     // `costBasis`، وهو أصغر من القيمة السوقية بمقدار ما ارتفعت المحفظة —
@@ -1606,7 +1789,7 @@ function renderPortfolioHealthCard() {
   const TIP_CLR = { red: CLR.red, yellow: CLR.yellow, blue: seriesColor(1), green: CLR.green };
 
   // ── النسب المئوية للأبعاد القابلة للقياس (للأشرطة) ──
-  const cProgress = monthlyTarget > 0 && fwdMonthly != null ? Math.min(fwdMonthly / monthlyTarget * 100, 100) : null;
+  const cProgress = monthlyTarget > 0 ? Math.min(fwdMonthly / monthlyTarget * 100, 100) : null;
   const dProgress = fireProgress; // 0–100 أو null
 
   // ── النتيجة الإجمالية: متوسط الأبعاد المُقيَّمة (نستثني ما بلا هدف = gray) ──
@@ -2448,14 +2631,13 @@ function renderInsights(s, totalValue, costBasis, pnl, pnlPct) {
   }
 
   // ── بطاقة 6: ر/خ محقق من البيع ───────────────────────────
-  const rpnl = s.realizedPnL;
+  const rpnl = s.realizedPnL || 0;
   const rpnlEl = g('ins-realized-pnl');
   if (rpnlEl) {
-    rpnlEl.textContent = rpnl == null ? 'غير مكتمل' : formatSAR(rpnl, true);
-    rpnlEl.className   = 'value num ' + (rpnl == null ? 'text-muted' : rpnl >= 0 ? 'text-success' : 'text-danger');
+    rpnlEl.textContent = (rpnl >= 0 ? '+' : '') + formatSAR(rpnl, true);
+    rpnlEl.className   = 'value num ' + (rpnl >= 0 ? 'text-success' : 'text-danger');
   }
-  setText('ins-realized-sub', rpnl == null ? 'يحتاج دفتر المعاملات إلى إثبات ترتيب التنفيذ أو المطابقة'
-    : rpnl >= 0 ? 'عمليات البيع حققت ربحاً ✅' : 'عمليات البيع حققت خسارة ⚠️');
+  setText('ins-realized-sub', rpnl >= 0 ? 'عمليات البيع حققت ربحاً ✅' : 'عمليات البيع حققت خسارة ⚠️');
 
   // ── بطاقة 7: العائد التوزيعي — يُحدَّث عبر switchYieldTab ──
   // (يُستدعى من renderStats بعد هذه الدالة)
@@ -2499,11 +2681,6 @@ function renderIncomeBySector() {
   // loadAllData — وسيط DPS × الدورية × الأسهم الحالية). التوزيع السابق بنسبة
   // القيمة السوقية كان يجعل «نسبة الدخل» = «نسبة الوزن» بالبناء، فيفقد الكرت معناه.
   const fwdMap = s.fwdByTicker || {};
-  if (s.financial && s.financial.metrics.forward.value == null) {
-    el.textContent = 'الدخل القطاعي غير مكتمل · تغطية Forward ' +
-      (s.financial.metrics.forward.coverage * 100).toFixed(1) + '%';
-    return;
-  }
   const breakdown = holdings.map(h => ({
     ticker:    h.ticker,
     projected: fwdMap[h.ticker] || 0,
@@ -2524,7 +2701,7 @@ function renderIncomeBySector() {
   if (!entries.length || totalIncome <= 0) {
     el.innerHTML = `<div class="empty-state" style="padding:20px">
       <div class="icon">💰</div>
-      <p>الدخل السنوي المتوقع حسب القطاعات يساوي صفراً وفق السجل الموثق</p></div>`;
+      <p>سجّل أرباحاً موزّعة أولاً لعرض توزيع الدخل حسب القطاع</p></div>`;
     return;
   }
 
@@ -2600,15 +2777,6 @@ function setSectorMode(mode) {
 }
 
 function renderSectorChart() {
-  if (typeof FinancialEngine !== 'undefined' && holdings.length &&
-      !FinancialEngine.marketWeights(holdings, FinancialData.day())) {
-    if (sectorChart) { sectorChart.destroy(); sectorChart = null; }
-    const chart = document.getElementById('sectorChart-container');
-    const area = document.getElementById('sector-alt-area');
-    if (chart) chart.style.display = 'none';
-    if (area) { area.style.display = ''; area.textContent = 'الأوزان القطاعية غير مكتملة · تاريخ سعر سوقي مفقود أو قديم'; }
-    return;
-  }
   const sectorMap = {};
   holdings.forEach(h => { const k = (h.sector || '').trim() || 'أخرى'; sectorMap[k] = (sectorMap[k] || 0) + +h.shares * +h.current_price; });
   const total   = Object.values(sectorMap).reduce((a, v) => a + v, 0);
@@ -2778,14 +2946,6 @@ function setWeightMode(mode) {
 }
 
 function renderWeightChart() {
-  if (typeof FinancialEngine !== 'undefined' && holdings.length &&
-      !FinancialEngine.marketWeights(holdings, FinancialData.day())) {
-    const chart = document.getElementById('weightChart-container');
-    const area = document.getElementById('weight-alt-area');
-    if (chart) chart.style.display = 'none';
-    if (area) { area.style.display = ''; area.textContent = 'الأوزان غير مكتملة · أسعار السوق بحاجة إلى توثيق'; }
-    return;
-  }
   const wTotal = holdings.reduce((s, h) => s + +h.shares * +h.current_price, 0);
   const wSorted = [...holdings].sort((a, b) => {
     const av = wTotal > 0 ? +a.shares * +a.current_price / wTotal : 0;
@@ -3181,16 +3341,12 @@ async function onHoldingSaved(id, field, val) {
     // تعديل السعر يدوياً = سعر حالي حقيقي: اختم وقت التحديث حتى لا يُعتبر قديماً
     const nowISO = new Date().toISOString();
     h.price_updated_at = nowISO;
-    h.price_as_of = null;
-    h.price_market_at = null;
-    h.price_source = h.price_kind = 'manual';
     _priceTimestamps[h.ticker] = nowISO;
     _savePriceTimestamps();
     // AUDIT-FIX 2026-08: فحص خطأ التحديث — فشله الصامت كان يترك السعر اليدوي
     // عرضة للدوس في refresh التالي دون علم المستخدم
     const { error } = await supabaseClient.from('holdings')
-      .update({ price_manual: true, price_updated_at: nowISO, price_as_of: null,
-        price_market_at: null, price_source: 'manual', price_kind: 'manual' }).eq('id', id);
+      .update({ price_manual: true, price_updated_at: nowISO }).eq('id', id);
     if (error) {
       console.warn('price_manual update failed:', error);
       showToast('⚠️ تعذّر حفظ علامة السعر اليدوي — قد يُستبدل بالتحديث التلقائي', 'warning');
@@ -3203,10 +3359,10 @@ async function onHoldingSaved(id, field, val) {
 async function unmarkManualPrice(id) {
   const h = holdings.find(x => x.id === id);
   if (!h) return;
+  h.price_manual = false;
   const { error } = await supabaseClient.from('holdings')
-    .update({ price_manual: false, price_as_of: null, price_market_at: null, price_kind: null, price_source: null }).eq('id', id);
+    .update({ price_manual: false }).eq('id', id);
   if (error) { showToast('تعذّر الإرجاع للتلقائي: ' + error.message, 'error'); return; }
-  Object.assign(h, { price_manual: false, price_as_of: null, price_market_at: null, price_kind: null, price_source: null });
   showToast(`↩️ ${h.ticker} رجع للتحديث التلقائي — جارٍ جلب السعر…`, 'success');
   renderTable();
   await refreshPrices(true);   // اجلب السعر التلقائي فوراً ليُختم بوقت جديد
@@ -3956,7 +4112,6 @@ function openModal(id = null) {
     g('h-shares').value    = h.shares;
     g('h-avg-price').value = h.avg_price;
     g('h-cur-price').value = h.current_price;
-    g('h-price-as-of').value = h.price_as_of || '';
     g('h-target-wt').value = stockTargets[h.ticker] ?? '';
   } else {
     g('holding-form').reset();
@@ -3980,7 +4135,6 @@ async function saveHolding(e) {
     shares:        +g('h-shares').value    || 0,
     avg_price:     +g('h-avg-price').value || 0,
     current_price: +g('h-cur-price').value || 0,
-    price_as_of: g('h-price-as-of').value || null,
   };
 
   // AUDIT-FIX 2026-08: الختم فقط عند تغيّر السعر فعلاً (كان يُختم مع أي تعديل اسم/قطاع
@@ -3995,9 +4149,6 @@ async function saveHolding(e) {
     stampISO = new Date().toISOString();
     payload.price_updated_at = stampISO;
     payload.price_manual     = true;
-    payload.price_market_at  = null;
-    payload.price_source     = 'manual';
-    payload.price_kind       = 'manual';
   }
 
   let error;
@@ -4591,9 +4742,9 @@ function showCardInfo(key) {
           <strong>Σ (تدفق ÷ (1+r)^سنوات) = 0</strong>
         </div>
         <div class="info-math">
-          إيداع المستثمر = تدفق خارجي (−)<br>
-          سحب المستثمر = تدفق خارجي (+)<br>
-          قيمة الأسهم الحالية + نقد المحفظة = القيمة الختامية<br>
+          المشتريات = تدفق خارج (−)<br>
+          المبيعات + التوزيعات = تدفق داخل (+)<br>
+          القيمة السوقية الحالية = تدفق ختامي (+)<br>
           ⟵ النتيجة = <strong class="${(s.xirr||0) >= 0 ? 'text-success' : 'text-danger'}">${s.xirr != null ? (s.xirr>=0?'+':'')+s.xirr.toFixed(2)+'%' : '—'}</strong> سنوياً
         </div>
         <p class="info-note">💡 يختلف عن "الربح %" لأنه يأخذ الزمن بالحسبان — ربح 20% خلال سنة أفضل من 20% خلال 5 سنوات.</p>`
@@ -4601,14 +4752,29 @@ function showCardInfo(key) {
     'fwd-income': {
       title: '💵 الدخل التوزيعي المتوقع',
       body: (() => {
-        const value = s.fwdProjected;
-        const coverage = s.financial?.metrics.forward.coverage ?? 0;
+        // AUDIT-FIX (2026-08): الشرح يطابق الحساب الفعلي — DPS السنوي = مجموع
+        // توزيعات آخر 12 شهراً لكل سهم واحد (لا وسيط دفعة × الدورية)، موحَّد مع
+        // _projectedAnnualIncome في صفحة الأرباح.
+        const usingFwd = (s.fwdProjected || 0) > 0;
+        const val = usingFwd ? s.fwdProjected : (s.ttmDiv || 0);
+        const stale = s.fwdStale || [];
+        const staleNote = stale.length
+          ? noteHtml('⚠️', `<strong>مستبعَد من الدخل المتوقع (${stale.length}):</strong> ${
+              stale.map(x => `${esc(x.ticker)} — بلا توزيع منذ ${Math.round(x.daysSinceDiv/30)} شهراً`).join(' · ')
+            }<br><span class="small">انقطاع التوزيع = فشل بوابة الاستدامة (الدستور §4 الفلتر 1)؛ لا يُبنى عليه دخل تقاعدي متوقَّع.</span>`, 'warn')
+          : '';
         return `
-        <p>Forward هو مجموع التوزيع السنوي المقدّر للسهم وفق سياسة الشركة الموثقة × الأسهم الحالية لكل رمز.</p>
+        <p>${usingFwd
+          ? 'تقدير دخلك السنوي القادم بطريقة <strong>Forward</strong>: لكل سهم تملكه، <strong>مجموع التوزيعات لكل سهم واحد خلال آخر 12 شهراً</strong> × أسهمك الحالية. جمع الاثني عشر شهراً لا يفترض تساوي الدفعات، فلا يضخّم النمط السعودي (مرحلي صغير + ختامي كبير) ولا يتذبذب حسب شهر فتح الصفحة.'
+          : 'لا تتوفر بيانات كافية لطريقة Forward — نعرض ما استلمته فعلاً في آخر 12 شهراً (TTM).'}</p>
+        <div class="info-formula"><strong>${usingFwd ? 'Σ (مجموع DPS آخر 365 يوماً × الأسهم الحالية) لكل رمز' : 'مجموع التوزيعات خلال آخر 365 يوماً'}</strong></div>
         <div class="info-math">
-          ${value == null ? 'النتيجة غير مكتملة' : formatSAR(value) + ' سنوياً · ' + formatSAR(value / 12) + ' شهرياً'}
-          · التغطية ${(coverage * 100).toFixed(1)}%
-        </div>`;
+          الدخل السنوي المتوقع = <strong class="text-success">${formatSAR(val)}</strong><br>
+          ≈ ${formatSAR(val/12)} شهرياً<br>
+          <span class="text-muted small">للمقارنة: TTM المستلم فعلاً = ${formatSAR(s.ttmDiv||0)}</span>
+        </div>
+        ${staleNote}
+        <p class="info-note">💡 مؤشر تقديري — يفترض استمرار الشركات على آخر سياسة توزيع معروفة. موزّع سنوي تأخّرت دفعته يُقدَّر بمجموع آخر دورة كاملة.</p>`;
       })()
     },
     'passive-cover': {
@@ -4616,12 +4782,12 @@ function showCardInfo(key) {
       body: (() => {
         const goal = getRetirementGoal();
         // AUDIT-FIX (2026-07): الكرت يحسب بالدخل المتوقع Forward — الشرح يطابقه الآن
-        const mInc = s.fwdProjected == null ? null : s.fwdProjected / 12;
+        const mInc = ((s.fwdProjected || s.ttmDiv || 0))/12;
         return `
         <p>كم نسبة مصاريفك الشهرية التي يغطيها دخل التوزيعات وحده — مؤشر اقترابك من الاستقلال المالي. الدخل المستخدم هو <strong>المتوقع (Forward)</strong> من كرت الدخل التوزيعي.</p>
         <div class="info-formula"><strong>(الدخل التوزيعي المتوقع الشهري ÷ المصاريف الشهرية) × 100</strong></div>
         <div class="info-math">
-          ${mInc == null ? 'يعتمد المؤشر على اكتمال بيانات Forward' : goal.monthly > 0
+          ${goal.monthly > 0
             ? `${formatSAR(mInc)} ÷ ${formatSAR(goal.monthly)} = <strong class="text-accent">${(mInc/goal.monthly*100).toFixed(1)}%</strong>`
             : 'أدخل مصاريفك الشهرية أولاً من بطاقة هدف التقاعد.'}
         </div>

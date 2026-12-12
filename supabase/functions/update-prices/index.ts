@@ -68,7 +68,6 @@ Deno.serve(async (req) => {
     let wantTasi = false
     let wantFund = false
     let wantPrices = false
-    let readOnly = false
     let tasiRange = TASI_DEFAULT_RANGE
     try {
       const body = await req.json()
@@ -80,7 +79,6 @@ Deno.serve(async (req) => {
       wantTasi = body?.tasiHistory === true
       wantFund = body?.fundamentals === true
       wantPrices = body?.priceHistory === true
-      readOnly = body?.readOnly === true
       // الأمان: المدى لا يُمرَّر للرابط إلا بعد مطابقته لقائمة بيضاء (نفس نمط تصفية الرموز)
       if (typeof body?.range === 'string' && TASI_RANGES.has(body.range)) tasiRange = body.range
     } catch (_) { /* لا جسم / ليس JSON — تجاهل */ }
@@ -301,13 +299,17 @@ Deno.serve(async (req) => {
               const t0 = ts[i], c = cl[i]
               if (typeof t0 !== 'number' || !Number.isFinite(t0)) continue
               if (typeof c !== 'number' || !Number.isFinite(c) || c <= 0) continue
-              const d = new Date(t0 * 1000 + 3 * 3600000).toISOString().slice(0, 10)
-              const localNow = new Date(Date.now() + 3 * 3600000).toISOString()
-              if (d > localNow.slice(0, 10) || (d === localNow.slice(0, 10) && localNow.slice(11, 16) < '15:20')) continue
+              const d = new Date(t0 * 1000).toISOString().slice(0, 10)
               if (seen.has(d)) continue
               seen.add(d)
               out.push([d, Math.round(c * 100) / 100])
             }
+          }
+          // آخر سعر من meta إن كان أحدث (نفس علّة تاسي: السلسلة قد تتجمّد)
+          const m = r?.meta
+          if (typeof m?.regularMarketPrice === 'number' && typeof m?.regularMarketTime === 'number') {
+            const d = new Date(m.regularMarketTime * 1000).toISOString().slice(0, 10)
+            if (!seen.has(d)) out.push([d, Math.round(m.regularMarketPrice * 100) / 100])
           }
           out.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
           return [t, out.length ? { p: out, last: out[out.length - 1][0] } : { error: 'لا سلسلة' }] as const
@@ -317,7 +319,6 @@ Deno.serve(async (req) => {
       })
       return {
         fetchedAt: new Date().toISOString(), range,
-        source: 'yahoo:chart', basis: 'provider_close',
         bySymbol: Object.fromEntries(rows),
       }
     }
@@ -347,19 +348,19 @@ Deno.serve(async (req) => {
     }
 
     // ── جلب أسهم المستخدم ────────────────────────────────────────
-    const hRes    = readOnly ? null : await fetch(
+    const hRes    = await fetch(
       `${SUPABASE_URL}/rest/v1/holdings?select=ticker,price_manual&user_id=eq.${userId}`,
       { headers: { Authorization: `Bearer ${SERVICE_KEY}`, apikey: SERVICE_KEY } }
     )
     // AUDIT-FIX: فشل جلب holdings كان يمر لـ .json() فيرمي TypeError → 500 بلا CORS
-    if (hRes && !hRes.ok) {
+    if (!hRes.ok) {
       const txt = await hRes.text()
       console.log('holdings fetch failed:', hRes.status, txt.slice(0, 300))
       return new Response(JSON.stringify({ updated: 0, message: `holdings ${hRes.status}` }), {
         status: 500, headers: { ...cors, 'Content-Type': 'application/json' }
       })
     }
-    const holdings = hRes ? await hRes.json() : []
+    const holdings = await hRes.json()
 
     // مجموعة الرموز المملوكة (تُحدَّث في DB) ومجموعة الكل (تُجلب أسعارها)
     const heldTickers: string[] = (holdings || []).map((h: any) => h.ticker)
@@ -393,7 +394,7 @@ Deno.serve(async (req) => {
 
     // ── جلب الأسعار ──────────────────────────────────────────────
     // AUDIT-FIX: crumb قد يحمل محارف خاصة تكسر الـ URL — يُرمَّز دائماً
-    const yahooUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${symbols}&fields=regularMarketPrice,regularMarketTime${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
+    const yahooUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${symbols}&fields=regularMarketPrice${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
     const yRes = await fetch(yahooUrl, {
       headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) }
     })
@@ -417,22 +418,14 @@ Deno.serve(async (req) => {
 
     // ── تحديث الأسعار — parallel PATCHes instead of sequential ──
     const prices: Record<string, number> = {}
-    const marketDates: Record<string, string> = {}
-    const marketTimes: Record<string, string> = {}
     const nowISO = new Date().toISOString()
 
     for (const q of quotes) {
       const ticker = q.symbol?.replace('.SR', '')
       const price  = q.regularMarketPrice
       // M-11: reject missing, zero, negative, or implausibly large prices (data errors / pending splits)
-      if (!allTickerSet.has(ticker) || typeof price !== 'number' || !Number.isFinite(price) || price <= 0 ||
-          price > 1_000_000 || (q.currency && q.currency !== 'SAR')) continue
-      const marketTime = typeof q.regularMarketTime === 'number' ? q.regularMarketTime * 1000 : NaN
-      if (!Number.isFinite(marketTime) || marketTime <= 0 || marketTime > Date.now() ||
-          (marketTimes[ticker] && marketTime <= Date.parse(marketTimes[ticker]))) continue
+      if (!ticker || price == null || price <= 0 || price > 1_000_000) continue
       prices[ticker] = price
-      marketTimes[ticker] = new Date(marketTime).toISOString()
-      marketDates[ticker] = new Date(marketTime + 3 * 3600000).toISOString().slice(0, 10)
     }
 
     // Fire all PATCHes in parallel — reduces latency from O(N×RTT) to O(1×RTT)
@@ -441,38 +434,28 @@ Deno.serve(async (req) => {
     const patchResults = await Promise.all(
       Object.entries(prices)
         .filter(([ticker]) => heldSet.has(ticker) && !manualTickers.has(ticker))
-        .map(async ([ticker, price]) => {
-        const filters = new URLSearchParams({
-          user_id: `eq.${userId}`, ticker: `eq.${ticker}`, price_manual: 'not.is.true',
-          and: `(or(price_as_of.is.null,price_as_of.lt.${marketDates[ticker]},and(price_as_of.eq.${marketDates[ticker]},or(price_kind.is.null,price_kind.neq.close),or(price_market_at.is.null,price_market_at.lt.${marketTimes[ticker]}))))`,
-          select: 'ticker',
-        })
-        const response = await fetch(
-          `${SUPABASE_URL}/rest/v1/holdings?${filters}`,
+        .map(([ticker, price]) =>
+        fetch(
+          `${SUPABASE_URL}/rest/v1/holdings?user_id=eq.${userId}&ticker=eq.${ticker}`,
           {
             method: 'PATCH',
             headers: {
               Authorization: `Bearer ${SERVICE_KEY}`, apikey: SERVICE_KEY,
-              'Content-Type': 'application/json', Prefer: 'return=representation'
+              'Content-Type': 'application/json', Prefer: 'return=minimal'
             },
-            body: JSON.stringify({ current_price: price, price_updated_at: nowISO, price_as_of: marketDates[ticker],
-              price_market_at: marketTimes[ticker], price_source: 'yahoo', price_kind: 'trade' })
+            body: JSON.stringify({ current_price: price, price_updated_at: nowISO })
           }
-        ).catch(() => null)
-        return { ticker, failed: !response?.ok, applied: response?.ok && (await response.json()).length > 0 }
-      })
+        )
+      )
     )
-    const appliedTickers = patchResults.filter(r => r.applied).map(r => r.ticker)
-    const updated = appliedTickers.length
+    const updated = patchResults.filter(r => r.ok).length
 
     // H-6: report which tickers were not returned by Yahoo so the client can show stale warnings
-    const failedTickers = [...new Set([...allTickerSet].filter((t) => !(t in prices))
-      .concat(patchResults.filter(r => r.failed).map(r => r.ticker)))]
+    const failedTickers = [...allTickerSet].filter((t) => !(t in prices))
 
     console.log('updated:', updated, 'failed:', failedTickers.length)
     return new Response(JSON.stringify({
-      updated, total: quotes.length, prices, marketDates, marketTimes, appliedTickers,
-      fetchedAt: nowISO, failed: failedTickers,
+      updated, total: quotes.length, prices, failed: failedTickers,
       // إضافات اختيارية: المفتاح لا يظهر إطلاقاً ما لم يُطلب صراحةً
       ...(tasiPromise ? { tasi: await tasiPromise } : {}),
       ...(fundPromise ? { fundamentals: await fundPromise } : {}),

@@ -51,7 +51,7 @@ async function exportWithFailure(failure) {
   const supabaseClient = {
     auth: { getUser: async () => ({ data: { user: { id: owner } } }) },
     from(table) {
-      let ownsRows = table.startsWith('company_'); // common issuer data
+      let ownsRows = false;
       return {
         select() { return this; },
         eq(_, id) { ownsRows = id === owner; return this; },
@@ -80,8 +80,7 @@ async function exportWithFailure(failure) {
       } },
   });
   ctx.window = ctx;
-  for (const name of ['utils.js', 'constitution.js', 'constitution-data.js', 'tadawul-data.js',
-    'financial-engine.js', 'financial-data.js']) {
+  for (const name of ['utils.js', 'constitution.js', 'constitution-data.js', 'tadawul-data.js']) {
     vm.runInContext(source(name), ctx, { filename: name });
   }
   new vm.Script(source('settings.js').replace(/^init\(\);$/m, ''), {
@@ -118,7 +117,7 @@ async function exportWithFailure(failure) {
   assert.ok(normal.text.includes('4344 (3.00%)'),
     'orphan target is disclosed as historical instead of deleted');
   for (const expected of ['العائد لكل سنة', 'التسعير عند الدخول', 'التسلسل الشهري',
-    'نمو توزيع السهم من بيانات الشركات الموثقة', 'خطط الوصول إلى الأهداف', 'SAVED_PLAN_FIXTURE',
+    'جودة التوزيعات حسب صفحة الأرباح', 'خطط الوصول إلى الأهداف', 'SAVED_PLAN_FIXTURE',
     'إعادة التوازن وتوزيع الضخ الشهري', 'محاكاة مونت كارلو من مدخلات الخطة', 'إسقاط المحفظة الحالي',
     'CONSTITUTION_FIXTURE', 'تصنيف البيع بإجمالي العائد كما في سجل المعاملات',
     '+50.00 ر.س', 'END_OF_VALUATION', 'ARCHIVED_FIXTURE', '11.123456789', 'SUPPORT_FIXTURE_1002',

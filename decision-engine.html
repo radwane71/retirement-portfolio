@@ -624,8 +624,6 @@
   <script src="js/supabase.js?v=20260826b"></script>
   <script src="js/auth.js?v=20261210-pin3"></script>
   <script src="js/utils.js?v=20261129d"></script>
-  <script src="js/financial-engine.js?v=20261211"></script>
-  <script src="js/financial-data.js?v=20261211"></script>
   <script src="js/constitution.js?v=20261129b"></script>
   <script src="js/constitution-data.js?v=20260826b"></script>
   <script src="js/tadawul-data.js?v=20260826b"></script>
@@ -707,8 +705,10 @@
       'intelIncome': {
         title: '💵 الدخل القادم من توزيعاتك',
         body: `
-          <div class="info-math">الدخل القادم للسهم = تقدير التوزيع السنوي الموثق للشركة لكل سهم × أسهمك الحالية</div>
-          <p>يُعرض إجمالي المحفظة عند اكتمال تقديرات الحيازات. التوزيعات المستلمة تُعرض في مؤشر مستقل.</p>`
+          <p>لكل سهم: التوزيع للسهم الواحد (DPS) لكل دفعة = المبلغ المستلم ÷ عدد أسهمك <em>يوم الدفعة</em> — هكذا نعزل سياسة الشركة عن تغيّر حجم مركزك.</p>
+          <div class="info-math">الدخل القادم للسهم = (مجموع DPS آخر 12 شهراً) × أسهمك الحالية</div>
+          <p>ثم يُجمَع على المحفظة، ويُستبعَد أي سهم تجاوز آخر توزيع له 1.75 ضعف دوريته المتوقَّعة (منقطع فعلياً).</p>
+          <p class="info-note">هذا نفس التعريف المستخدم في لوحة التحكم وصفحة الأرباح — رقم واحد في كل الصفحات. وهو <b>ليس تنبؤاً</b> بأرباح الشركات القادمة، بل إسقاط لسياستها الحالية على حجم مركزك الحالي.</p>`
       },
       'intelOutlook': {
         title: '🔮 العائد المتوقّع — ولماذا يتغيّر كل شهر',
@@ -778,6 +778,6 @@
     };
   </script>
   <script src="js/decision-engine.js?v=20261204-review"></script>
-  <script src="js/decision-intel.js?v=20261211-phase4"></script>
+  <script src="js/decision-intel.js?v=20260826b"></script>
 </body>
 </html>

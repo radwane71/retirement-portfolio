@@ -139,8 +139,7 @@ const seed = `
   _tx = [{ ticker:'AAA', type:'buy', date:'2024-01-02', total:1000, shares:100 }];
   _divs = [];
   _positionCache = { open: [{ ticker:'AAA', marketValue: 1350 }], closed: [] };
-  _cf = [];
-  _portfolioReturn = { value: 12.02 };`; // injected shared result, verifies UI units
+  _cf = [];`;
 vm.runInContext(seed, ctx);
 
 const d = ctx._returnsData();
@@ -264,8 +263,8 @@ if (typeof ctx.showReturnsInfo === 'function') {
   t('بطاقة اللوحة لم تعد تُسمّى «عائداً»',
     !/إجمالي العائد منذ البداية/.test(dashHtml) && !/إجمالي العائد منذ البداية/.test(dashJs),
     'الاسم القديم باقٍ — رقمان لسؤال واحد');
-  t('XIRR للمحفظة يستعمل المحرك المشترك',
-    /FinancialData\.returnMetric/.test(src));
+  t('XIRR يستعمل التعريف الموحّد لتاريخ التوزيعة',
+    /dividendFlowDate\(d, _now\)/.test(src));
 }
 
 // ══════════════════════════════════════════════════════════════════════
