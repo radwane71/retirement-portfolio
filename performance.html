@@ -30,6 +30,7 @@
     .position-partial{ border-right:3px solid var(--st-warn); }
 
     .monthly-chart-wrap { height:320px; }
+    .timeline-pnl-chart { height:clamp(200px, 35vw, 300px); margin-block:1rem; }
 
     /* ═══ مكوّنات صفحة الأداء ═══════════════════════════════════════
        تعتمد على «نظام مكوّنات اللوحة» في css/style.css:
@@ -342,7 +343,7 @@
       <div class="section-header">
         <span class="section-title">التايم لاين الشهري</span>
         <div class="flex gap-2">
-          <select id="timeline-year-filter" class="form-control" onchange="renderMonthlyTimeline()">
+          <select id="timeline-year-filter" class="form-control" aria-label="سنة التايم لاين" onchange="renderMonthlyTimeline()">
             <option value="">كل السنوات</option>
           </select>
         </div>
@@ -350,6 +351,11 @@
       <p class="small text-muted mb-4 sub-hint">
         رأس المال المُودَع = إجمالي الإيداعات − السحوبات التراكمية من صفحة التدفقات النقدية حتى نهاية كل شهر
       </p>
+      <p class="small text-muted">الربح غير المحقق = قيمة الأسهم في تاريخ القياس − تكلفة الأسهم المتبقية. النسبة على تكلفة الأسهم، والشهر الجاري حتى اليوم.</p>
+      <div class="timeline-pnl-chart" id="timeline-pnl-chart-wrap" hidden>
+        <canvas id="timeline-pnl-chart" role="img" aria-label="نسبة الربح والخسارة غير المحققة لكل شهر، والأرقام في الجدول أدناه"></canvas>
+      </div>
+      <p id="timeline-pnl-no-chart" class="small text-muted" hidden>يظهر الرسم عند توفر قراءة قابلة للحساب للأشهر المعروضة.</p>
       <div class="table-wrapper">
         <table>
           <thead>
@@ -360,10 +366,12 @@
               <th>حركات الشراء <span class="eng-label">Buys</span></th>
               <th>حركات البيع <span class="eng-label">Sells</span></th>
               <th>صافي الحركة</th>
+              <th>ربح/خسارة غير محققة <span class="eng-label">SAR</span></th>
+              <th>ربح/خسارة غير محققة <span class="eng-label">%</span></th>
             </tr>
           </thead>
           <tbody id="timeline-tbody">
-            <tr><td colspan="6"><div class="empty-state"><div class="icon">⏳</div><p>جارٍ التحميل…</p></div></td></tr>
+            <tr><td colspan="8"><div class="empty-state"><div class="icon">⏳</div><p>جارٍ التحميل…</p></div></td></tr>
           </tbody>
         </table>
       </div>
@@ -514,6 +522,6 @@
   <script src="js/tadawul-data.js?v=20260826b"></script>
   <script src="js/declutter.js?v=20260827a"></script>
   <script src="js/navtoggle.js?v=20260826b"></script>
-  <script src="js/performance.js?v=20261204-review"></script>
+  <script src="js/performance.js?v=20261212-monthly-pnl"></script>
 </body>
 </html>

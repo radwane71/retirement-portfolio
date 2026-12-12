@@ -188,6 +188,8 @@ let _cf       = [];   // cashflow_entries — للرأسمال التراكمي 
 let _snapshots = []; // net_worth_snapshots — لقيمة المحفظة التاريخية
 let _positionCache = null; // H-4: cache to avoid triple recomputation per render
 let _monthlyChart     = null;
+let _timelinePnlChart = null;
+const TIMELINE_MONTHS_AR = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
 let _activeTab        = 'open';
 let _monthlyChartMode = 'combined'; // 'combined' | 'lines' | 'stacked' | 'divonly'
 let _monthlyDataCache = null;       // I-3: built once per data load, reused across tabs
@@ -248,6 +250,7 @@ function showPerfTab(tab) {
     if (view) view.style.display = t === tab ? '' : 'none';
     if (btn)  btn.classList.toggle('active', t === tab);
   });
+  if (tab === 'timeline')    renderMonthlyTimeline();
   if (tab === 'returns')     renderReturns();
   if (tab === 'div-metrics') renderDividendMetrics();
   if (tab === 'entry')       renderEntryPricing();
@@ -896,8 +899,57 @@ function getMonthlyData() {
   return _monthlyDataCache;
 }
 
+// A valuation and its WAC must describe the same open positions on the same date.
+function monthlyUnrealized(cutoff, currentMonth, positionsAt, snapshots, holdingsByTicker) {
+  const month = cutoff.slice(0, 7);
+  const openOn = day => positionsAt(day).filter(p => p.shares > 0);
+  const result = (positions, value, date, source) => {
+    const cost = positions.reduce((total, p) => total + p.cost, 0);
+    const amount = value - cost;
+    return { amount, pct: cost > 0 ? amount / cost * 100 : null, date, source };
+  };
+
+  const ledger = positionsAt(cutoff);
+  const positions = ledger.filter(p => p.shares > 0);
+  if (!positions.length && ledger.length) return result([], 0, cutoff, 'لا مراكز مفتوحة');
+  if (currentMonth && positions.length && holdingsByTicker.size === positions.length &&
+      positions.every(p => {
+        const holding = holdingsByTicker.get(p.ticker);
+        const price = Number(holding?.current_price);
+        return Math.abs(Number(holding?.shares) - p.shares) < 0.000001 && Number.isFinite(price) && price > 0;
+      })) {
+    const value = positions.reduce((total, p) => total + p.shares * Number(holdingsByTicker.get(p.ticker).current_price), 0);
+    return result(positions, value, cutoff, 'الأسعار الحالية');
+  }
+
+  const prices = positions.map(p => {
+    // Legacy prices may already be restated for a later bonus. Prefer a stored valuation in this case.
+    if (p.transactions.some(t => t.type === 'grant' && t.date > cutoff)) return null;
+    const last = _priceMapOf(p.ticker)?.findLast(([date, price]) =>
+      date <= cutoff && date.startsWith(month) && Number.isFinite(Number(price)) && price > 0);
+    const age = last ? (Date.parse(cutoff) - Date.parse(last[0])) / 86400000 : Infinity;
+    return age <= 7 ? last : null;
+  });
+  if (positions.length && prices.every(Boolean)) {
+    const date = prices[0][0];
+    // A quote before an intervening trade is not a valuation of that day's position.
+    if (prices.every(p => p[0] === date) &&
+        ledger.every(p => !p.transactions.some(t => t.date > date && t.date <= cutoff))) {
+      const value = positions.reduce((total, p, i) => total + p.shares * Number(prices[i][1]), 0);
+      return result(positions, value, date, 'إغلاق الأسهم');
+    }
+  }
+
+  const saved = snapshots.findLast(s => s.date <= cutoff && s.date.startsWith(month) && _snapStocksValue(s) != null);
+  if (saved) {
+    const savedPositions = openOn(saved.date);
+    if (savedPositions.length) return result(savedPositions, _snapStocksValue(saved), saved.date, 'لقطة قيمة الأسهم');
+  }
+  return null;
+}
+
 function buildMonthlyData() {
-  if (!_tx.length && !_divs.length) return [];
+  if (!_tx.length && !_divs.length && !_cf.length) return [];
 
   // يشمل المحور أول **تدفّق** أيضاً: إيداعٌ سبق أول شراء كان يضيع، فيبدأ
   // خطّ «رأس المال التراكمي» من الصفر ثم يقفز عند أول شهر فيه صفّ تدفّق.
@@ -915,7 +967,8 @@ function buildMonthlyData() {
   if (!firstDate) return [];
 
   const months = [];
-  let cur = new Date(firstDate);
+  let cur = parseDateLocal(firstDate);
+  if (!cur) return [];
   cur.setDate(1);
   const today = new Date();
   today.setDate(1);
@@ -937,6 +990,18 @@ function buildMonthlyData() {
     if (prior.length) lastCapital = capitalMap[prior[prior.length - 1]];
   }
 
+  const todayDate = todayISO();
+  const transactionsByTicker = new Map();
+  _tx.forEach(t => {
+    if (t.date && t.ticker) {
+      if (!transactionsByTicker.has(t.ticker)) transactionsByTicker.set(t.ticker, []);
+      transactionsByTicker.get(t.ticker).push(t);
+    }
+  });
+  const positionsAt = cutoff => [...transactionsByTicker].filter(([, rows]) => rows.some(t => t.date <= cutoff))
+    .map(([ticker, transactions]) => ({ ticker, transactions, ...walkWAC(transactions, { upTo: cutoff }) }));
+  const holdingsByTicker = new Map(_holdings.filter(h => Number(h.shares) > 0).map(h => [h.ticker, h]));
+  const snapshots = _snapshots.filter(s => s.date).slice().sort((a, b) => a.date.localeCompare(b.date));
   return months.map(ym => {
     const [yr, mo] = ym.split('-').map(Number);
 
@@ -982,7 +1047,10 @@ function buildMonthlyData() {
     const snapDate     = latestSnap ? latestSnap.date : null;
     const snapIsStale  = !!snapDate && snapDate.slice(0, 7) !== ym;
 
-    return { ym, yr, mo, buys, sells, divs, cumulativeCapital, netMove, portfolioValue, isAutoSnap, snapDate, snapIsStale };
+    const currentMonth = todayDate.startsWith(ym);
+    const unrealized = monthlyUnrealized(currentMonth ? todayDate : monthEnd,
+      currentMonth, positionsAt, snapshots, holdingsByTicker);
+    return { ym, yr, mo, buys, sells, divs, cumulativeCapital, netMove, portfolioValue, isAutoSnap, snapDate, snapIsStale, unrealized };
   });
 }
 
@@ -1004,13 +1072,13 @@ function renderMonthlyTimeline() {
     });
     // افتراضي السنة الحالية
     const curYr = new Date().getFullYear();
-    if (years.includes(curYr)) sel.value = curYr;
-    data = data.filter(r => r.yr === curYr);
+    if (years.length) sel.value = String(years.includes(curYr) ? curYr : years[0]);
+    if (sel.value) data = data.filter(r => r.yr === Number(sel.value));
   } else if (filterYr) {
     data = data.filter(r => r.yr === +filterYr);
   }
 
-  const MONTHS_AR = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+  renderTimelinePnlChart(data);
 
   // هل يوجد أي بيانات قيمة المحفظة؟
   const hasPortfolioValues = data.some(r => r.portfolioValue != null);
@@ -1032,7 +1100,7 @@ function renderMonthlyTimeline() {
   }
 
   if (!data.length) {
-    const colspan = thead ? thead.children.length : 6;
+    const colspan = thead ? thead.children.length : 8;
     tbody.innerHTML = `<tr><td colspan="${colspan}"><div class="empty-state"><div class="icon">📅</div><p>لا توجد بيانات</p></div></td></tr>`;
     return;
   }
@@ -1056,18 +1124,71 @@ function renderMonthlyTimeline() {
       }
     }
 
+    const pnl = r.unrealized;
+    const color = !pnl || pnl.amount === 0 ? 'text-muted' : pnl.amount > 0 ? 'text-success' : 'text-danger';
+    const tip = pnl ? `${pnl.source} · ${formatDate(pnl.date)}` : 'لا توجد لقطة للأسهم أو أسعار تغطي هذا الشهر';
     return `<tr>
-      <td><strong>${MONTHS_AR[r.mo-1]} ${r.yr}</strong></td>
+      <td><strong>${TIMELINE_MONTHS_AR[r.mo-1]} ${r.yr}</strong></td>
       ${valCell}
       <td class="num text-accent bold">${r.cumulativeCapital > 0 ? formatSAR(r.cumulativeCapital) : (r.cumulativeCapital < 0 ? formatSAR(r.cumulativeCapital, true) : '—')}</td>
       <td class="num text-success">${r.divs > 0 ? formatSAR(r.divs) : '—'}</td>
       <td class="num">${r.buys > 0 ? '+' + formatSAR(r.buys) : '—'}</td>
       <td class="num">${r.sells > 0 ? '−' + formatSAR(r.sells) : '—'}</td>
       <td class="num ${netCls} bold">${r.netMove !== 0 ? formatSAR(r.netMove, true) : '—'}</td>
+      <td class="num ${color}" title="${esc(tip)}">${pnl ? formatSAR(pnl.amount, true) : '—'}</td>
+      <td class="num ${color}" title="${esc(tip)}">${pnl?.pct != null ? timelineSignedPercent(pnl.pct) : '—'}</td>
     </tr>`;
   }).join('');
 
   makeTableSortable('timeline-tbody');
+}
+
+function timelineSignedPercent(value) {
+  const rounded = Math.round(value * 100) / 100;
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(2)}%`;
+}
+
+function renderTimelinePnlChart(rows) {
+  const wrap = document.getElementById('timeline-pnl-chart-wrap');
+  const noChart = document.getElementById('timeline-pnl-no-chart');
+  if (!wrap || !noChart) return;
+  if (_timelinePnlChart) {
+    _timelinePnlChart.destroy();
+    _timelinePnlChart = null;
+  }
+  const hasData = rows.some(r => r.unrealized?.pct != null);
+  wrap.hidden = !hasData || typeof Chart !== 'function';
+  noChart.hidden = hasData || !rows.length;
+  if (wrap.hidden || document.getElementById('pview-timeline').style.display === 'none') return;
+
+  const theme = chartTheme();
+  const values = rows.map(r => r.unrealized?.pct ?? null);
+  _timelinePnlChart = new Chart(document.getElementById('timeline-pnl-chart'), {
+    type: 'bar',
+    data: {
+      labels: rows.map(r => rows[0].yr === rows[rows.length - 1].yr ? TIMELINE_MONTHS_AR[r.mo - 1] : r.ym),
+      datasets: [{ label: 'ربح/خسارة غير محققة', data: values,
+        backgroundColor: values.map(v => v === 0 ? theme.muted : v > 0 ? seriesColor(2) : seriesColor(4)) }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      scales: {
+        x: { ticks: { color: theme.muted }, grid: { display: false } },
+        y: { beginAtZero: true, ticks: { color: theme.muted, callback: v => v + '%' },
+          grid: { color: ctx => ctx.tick.value === 0 ? theme.text : theme.grid } },
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: { ...chartTooltipStyle(), callbacks: {
+          label: ({dataIndex}) => {
+            const pnl = rows[dataIndex].unrealized;
+            return pnl?.pct == null ? '' : [timelineSignedPercent(pnl.pct), formatSAR(pnl.amount, true),
+              `${pnl.source} · ${formatDate(pnl.date)}`];
+          },
+        } },
+      },
+    },
+  });
 }
 
 // ── Monthly chart ─────────────────────────────────────────────────────
