@@ -33,6 +33,17 @@ const SECTOR_BANDS = [
 ];
 const SECTOR_CAP = 25;
 
+// Asset classification shared by target, risk and diversification screens.
+// Explicit metadata wins; legacy VWRA rows are recognized until migrated.
+const GLOBAL_EQUITY_SECTOR = 'صناديق أسهم عالمية';
+function assetMeta(row) {
+  const ticker = String(row?.ticker || '').trim().toUpperCase();
+  const etf = row?.asset_type === 'etf' || ticker === 'VWRA';
+  const market = row?.market && row.market !== 'saudi' ? row.market : ticker === 'VWRA' ? 'global' : (row?.market || 'saudi');
+  return { etf, market, foreign: market !== 'saudi', sector: etf && market !== 'saudi' ? GLOBAL_EQUITY_SECTOR : (row?.sector || '').trim() };
+}
+function sectorCapApplies(row) { return !assetMeta(row).etf; }
+
 // ── م.29: حجم المحفظة والتنوع ──
 const SIZE_MIN = 12, SIZE_MAX = 18, SIZE_GRACE_MAX = 22;   // 22 مؤقتاً أثناء الخروج
 const SECTORS_MIN = 8;
@@ -237,6 +248,7 @@ function govExposure(rows) {
   let weighted = 0;
   (rows || []).forEach(r => {
     const sec = String(r.sector || '').trim();
+    if (assetMeta(r).foreign) return; // international exposure is not Saudi spending exposure
     const f = _GOV_NORM[_govNormSector(sec)];
     if (f == null && sec && !unknown.includes(sec)) unknown.push(sec);
     weighted += (+r.value || 0) * (f == null ? GOV_DEFAULT : f);
@@ -358,6 +370,10 @@ function oilBeta(rows) {
   let weighted = 0;
   (rows || []).forEach(r => {
     const sec = String(r.sector || '').trim();
+    if (assetMeta(r).foreign) {
+      byBucket['عالمي'] = (byBucket['عالمي'] || 0) + (+r.value || 0);
+      return;
+    }
     const b = _OIL_NORM[_govNormSector(sec)];
     if (b == null && sec && !unknown.includes(sec)) unknown.push(sec);
     const use = (b == null) ? OIL_BETA_DEFAULT : b;

@@ -67,6 +67,7 @@ Deno.serve(async (req) => {
     let extraTickers: string[] = []
     let wantTasi = false
     let wantFund = false
+    let wantEtfFacts = false
     let wantPrices = false
     let tasiRange = TASI_DEFAULT_RANGE
     try {
@@ -78,6 +79,7 @@ Deno.serve(async (req) => {
       }
       wantTasi = body?.tasiHistory === true
       wantFund = body?.fundamentals === true
+      wantEtfFacts = body?.etfFacts === true
       wantPrices = body?.priceHistory === true
       // الأمان: المدى لا يُمرَّر للرابط إلا بعد مطابقته لقائمة بيضاء (نفس نمط تصفية الرموز)
       if (typeof body?.range === 'string' && TASI_RANGES.has(body.range)) tasiRange = body.range
@@ -202,7 +204,7 @@ Deno.serve(async (req) => {
     // نرجعها للعميل ليعلنها بدل أن نصمت عنها.
     const fetchDivHistory = async (ticker: string) => {
       const { cookie, crumb } = await getYahooAuth()
-      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker + '.SR')}`
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(quoteOf(ticker))}`
         + `?range=10y&interval=1mo&events=div%2Csplit${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
       const res = await fetch(url, { headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) } })
       if (!res.ok) return { error: `HTTP ${res.status}` }
@@ -229,7 +231,29 @@ Deno.serve(async (req) => {
     // نسبة التوزيع من مصدر تغطية لكل سهم (DPS ÷ EPS أو ÷ FCF للسهم).
     const fetchFinancials = async (ticker: string) => {
       const { cookie, crumb } = await getYahooAuth()
-      const url = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(ticker + '.SR')}`
+      if (metaByTicker.get(ticker)?.asset_type === 'etf' || ticker === 'VWRA') {
+        const modules = 'fundProfile,topHoldings,fundPerformance,summaryDetail,defaultKeyStatistics'
+        const url = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(quoteOf(ticker))}`
+          + `?modules=${modules}${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
+        const response = await fetch(url, { headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) } })
+        if (!response.ok) return { error: `ETF facts HTTP ${response.status}` }
+        const result = (await response.json())?.quoteSummary?.result?.[0]
+        if (!result) return { error: 'ETF facts unavailable' }
+        const profile = result.fundProfile || {}, holdings = result.topHoldings || {}
+        const detail = result.summaryDetail || {}, stats = result.defaultKeyStatistics || {}
+        return {
+          kind: 'etf', currency: currencyOf(ticker), quoteSymbol: quoteOf(ticker),
+          category: profile.categoryName || null,
+          expenseRatio: numOr(profile.feesExpensesInvestment?.annualReportExpenseRatio),
+          totalAssets: numOr(detail.totalAssets), nav: numOr(stats.navPrice),
+          yield: numOr(detail.yield),
+          sectorWeightings: holdings.sectorWeightings || null,
+          topHoldings: (holdings.holdings || []).slice(0, 10).map((h: any) => ({
+            symbol: h.symbol || null, name: h.holdingName || null, weight: numOr(h.holdingPercent)
+          })),
+        }
+      }
+      const url = `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(quoteOf(ticker))}`
         + `?modules=${FUND_MODULES}${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
       const res = await fetch(url, { headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) } })
       if (!res.ok) return { error: `HTTP ${res.status}` }
@@ -283,10 +307,27 @@ Deno.serve(async (req) => {
     // الصيغة مضغوطة [تاريخ, إغلاق] لأن 19 رمزاً × سنتين تُخزَّن في صفّ واحد.
     const fetchPriceHistory = async (tickers: string[], range: string) => {
       const list = tickers.slice(0, FUND_MAX_TICKERS)
-      const rows = await pool(list, FUND_CONCURRENCY, async (t) => {
+      const fxHistory: Record<string, [string, number][]> = {}
+      for (const currency of [...new Set(list.map(currencyOf).filter(c => c !== 'SAR'))]) {
+        const sym = currency === 'USD' ? 'SAR=X' : `${currency}SAR=X`
         try {
           const { cookie, crumb } = await getYahooAuth()
-          const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(t + '.SR')}`
+          const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${range}&interval=1d${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
+          const res = await fetch(url, { headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) } })
+          if (!res.ok) continue
+          const result = (await res.json())?.chart?.result?.[0]
+          fxHistory[currency] = (result?.timestamp || []).map((ts: number, i: number) =>
+            [new Date(ts * 1000).toISOString().slice(0, 10), result?.indicators?.quote?.[0]?.close?.[i]] as [string, number])
+            .filter((p: [string, number]) => Number.isFinite(p[1]) && p[1] > 0)
+        } catch (_) { /* no conversion without dated FX */ }
+      }
+      const rows = await pool(list, FUND_CONCURRENCY, async (t) => {
+        try {
+          const currency = currencyOf(t)
+          if (currency !== 'SAR' && !fxHistory[currency]?.length)
+            return [t, { error: `FX history unavailable: ${currency}/SAR` }] as const
+          const { cookie, crumb } = await getYahooAuth()
+          const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(quoteOf(t))}`
             + `?range=${range}&interval=1d${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
           const res = await fetch(url, { headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) } })
           if (!res.ok) return [t, { error: `HTTP ${res.status}` }] as const
@@ -310,6 +351,14 @@ Deno.serve(async (req) => {
           if (typeof m?.regularMarketPrice === 'number' && typeof m?.regularMarketTime === 'number') {
             const d = new Date(m.regularMarketTime * 1000).toISOString().slice(0, 10)
             if (!seen.has(d)) out.push([d, Math.round(m.regularMarketPrice * 100) / 100])
+          }
+          if (currency !== 'SAR') {
+            const fx = fxHistory[currency]
+            const converted = out.map(([d, v]) => {
+              const rate = [...fx].reverse().find(([date]) => date <= d)?.[1]
+              return rate ? [d, Math.round(v * rate * 100) / 100] as [string, number] : null
+            }).filter((p): p is [string, number] => p !== null)
+            out.splice(0, out.length, ...converted)
           }
           out.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
           return [t, out.length ? { p: out, last: out[out.length - 1][0] } : { error: 'لا سلسلة' }] as const
@@ -361,6 +410,15 @@ Deno.serve(async (req) => {
       })
     }
     const holdings = await hRes.json()
+    const mRes = await fetch(
+      `${SUPABASE_URL}/rest/v1/user_stocks?select=ticker,market,asset_type,quote_symbol,quote_currency&user_id=eq.${userId}`,
+      { headers: { Authorization: `Bearer ${SERVICE_KEY}`, apikey: SERVICE_KEY } }
+    )
+    if (!mRes.ok) throw new Error(`user_stocks metadata ${mRes.status}`)
+    const metadata = await mRes.json()
+    const metaByTicker = new Map<string, any>(metadata.map((m: any) => [String(m.ticker).toUpperCase(), m]))
+    const quoteOf = (t: string) => metaByTicker.get(t)?.quote_symbol || (t === 'VWRA' ? 'VWRA.L' : `${t}.SR`)
+    const currencyOf = (t: string) => metaByTicker.get(t)?.quote_currency || (t === 'VWRA' ? 'USD' : 'SAR')
 
     // مجموعة الرموز المملوكة (تُحدَّث في DB) ومجموعة الكل (تُجلب أسعارها)
     const heldTickers: string[] = (holdings || []).map((h: any) => h.ticker)
@@ -382,14 +440,16 @@ Deno.serve(async (req) => {
     }
 
     // الأساسيات تُطلق الآن لتعمل بالتوازي مع الأسعار (لا تعتمد عليها)
-    const fundPromise = wantFund
-      ? fetchFundamentals([...allTickerSet]).catch((e) => ({ error: String(e) }))
+    const fundPromise = (wantFund || wantEtfFacts)
+      ? fetchFundamentals(wantFund ? [...allTickerSet]
+        : extraTickers.filter(t => metaByTicker.get(t)?.asset_type === 'etf' || t === 'VWRA'))
+        .catch((e) => ({ error: String(e) }))
       : null
     const pricesPromise = wantPrices
       ? fetchPriceHistory([...allTickerSet], tasiRange).catch((e) => ({ error: String(e) }))
       : null
 
-    const symbols = [...allTickerSet].map((t) => `${t}.SR`).join(',')
+    const symbols = [...allTickerSet].map(quoteOf).map(encodeURIComponent).join(',')
     const { cookie, crumb } = await getYahooAuth()
 
     // ── جلب الأسعار ──────────────────────────────────────────────
@@ -400,32 +460,53 @@ Deno.serve(async (req) => {
     })
     console.log('yahoo status:', yRes.status)
 
-    if (!yRes.ok) {
-      const txt = await yRes.text()
-      console.log('yahoo body:', txt.slice(0, 300))
-      return new Response(JSON.stringify({
-        updated: 0, message: `yahoo ${yRes.status}`,
-        ...(tasiPromise ? { tasi: await tasiPromise } : {}),
-        ...(fundPromise ? { fundamentals: await fundPromise } : {}),
-        ...(pricesPromise ? { priceHistory: await pricesPromise } : {})
-      }), {
-        headers: { ...cors, 'Content-Type': 'application/json' }
-      })
-    }
-
-    const quotes = (await yRes.json())?.quoteResponse?.result ?? []
+    const quotes = yRes.ok ? ((await yRes.json())?.quoteResponse?.result ?? []) : []
+    // The chart endpoint remains useful when the batch quote endpoint rejects a request.
+    const missing = [...allTickerSet].filter(t => !quotes.some((q: any) => q.symbol === quoteOf(t)))
+    const chartQuotes = await pool(missing.slice(0, FUND_MAX_TICKERS), FUND_CONCURRENCY, async t => {
+      const symbol = quoteOf(t)
+      try {
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
+        const res = await fetch(url, { headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) } })
+        if (!res.ok) return null
+        const meta = (await res.json())?.chart?.result?.[0]?.meta
+        return meta ? { symbol, currency: meta.currency, regularMarketPrice: meta.regularMarketPrice } : null
+      } catch (_) { return null }
+    })
+    quotes.push(...chartQuotes.filter(Boolean))
     console.log('quotes:', quotes.length)
 
     // ── تحديث الأسعار — parallel PATCHes instead of sequential ──
     const prices: Record<string, number> = {}
+    const priceDetails: Record<string, { symbol: string; currency: string; quote: number; rate: number; sar: number; source: string }> = {}
     const nowISO = new Date().toISOString()
 
-    for (const q of quotes) {
-      const ticker = q.symbol?.replace('.SR', '')
-      const price  = q.regularMarketPrice
+    const foreignCurrencies = [...new Set([...allTickerSet].map(currencyOf).filter(c => c !== 'SAR'))]
+    const rates: Record<string, number> = { SAR: 1 }
+    for (const c of foreignCurrencies) {
+      if (!/^[A-Z]{3}$/.test(c)) continue
+      const fxSymbol = c === 'USD' ? 'SAR=X' : `${c}SAR=X`
+      try {
+        const fxUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(fxSymbol)}?range=5d&interval=1d${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
+        const fxRes = await fetch(fxUrl, { headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) } })
+        if (!fxRes.ok) continue
+        const fx = (await fxRes.json())?.chart?.result?.[0]
+        const rate = fx?.meta?.regularMarketPrice ?? fx?.indicators?.quote?.[0]?.close?.at(-1)
+        if (typeof rate === 'number' && Number.isFinite(rate) && rate > 0) rates[c] = rate
+      } catch (e) { console.log('FX unavailable:', c, String(e)) }
+    }
+
+    for (const ticker of allTickerSet) {
+      const symbol = quoteOf(ticker)
+      const q = quotes.find((item: any) => item.symbol === symbol)
+      const price = q?.regularMarketPrice
+      const currency = currencyOf(ticker)
       // M-11: reject missing, zero, negative, or implausibly large prices (data errors / pending splits)
-      if (!ticker || price == null || price <= 0 || price > 1_000_000) continue
-      prices[ticker] = price
+      if (!q || q.currency !== currency || !rates[currency]
+          || typeof price !== 'number' || !Number.isFinite(price) || price <= 0 || price > 1_000_000) continue
+      const sar = Math.round(price * rates[currency] * 10000) / 10000
+      prices[ticker] = sar
+      priceDetails[ticker] = { symbol, currency, quote: price, rate: rates[currency], sar, source: 'yahoo' }
     }
 
     // Fire all PATCHes in parallel — reduces latency from O(N×RTT) to O(1×RTT)
@@ -455,7 +536,7 @@ Deno.serve(async (req) => {
 
     console.log('updated:', updated, 'failed:', failedTickers.length)
     return new Response(JSON.stringify({
-      updated, total: quotes.length, prices, failed: failedTickers,
+      updated, total: quotes.length, prices, priceDetails, failed: failedTickers,
       // إضافات اختيارية: المفتاح لا يظهر إطلاقاً ما لم يُطلب صراحةً
       ...(tasiPromise ? { tasi: await tasiPromise } : {}),
       ...(fundPromise ? { fundamentals: await fundPromise } : {}),

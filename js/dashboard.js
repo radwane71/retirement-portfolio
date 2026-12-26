@@ -284,6 +284,7 @@ function hasStalePrice() {
 
 // ── Auto Price Update (Supabase Edge Function) ────────────────
 let _priceRefreshTimer = null;
+let _priceDetails = {};
 let _lastPriceRefreshAt = 0;   // آخر استدعاء فعلي — يمنع التحديث المتكرر عند تبديل التبويبات
 
 let _refreshInFlight = false;
@@ -301,6 +302,7 @@ async function refreshPrices(silent = false) {
 
     const { data: json, error } = await supabaseClient.functions.invoke('update-prices');
     if (error) throw error;
+    if (json?.priceDetails) _priceDetails = json.priceDetails;
 
     if (json?.updated > 0) {
       // تحديث فوري للأسعار في الـ holdings المحلي
@@ -510,6 +512,7 @@ async function loadAllData() {
   }
 
   holdings = rH.data || [];
+  holdings.forEach(h => { h.sector = assetMeta(h).sector || h.sector; });
 
   // المهام اليدوية الفعّالة لكل سهم (أحدث مهمة لكل رمز)
   stockTaskMap = {};
@@ -1120,6 +1123,7 @@ async function reloadHoldings() {
     if (zone.trim_from != null) trimZonesMap[t.ticker] = zone.trim_from;
   });
   holdings = (hData || []).map(h => {
+    h.sector = assetMeta(h).sector || h.sector;
     if (stockTargets[h.ticker] !== undefined) h.target_weight = stockTargets[h.ticker];
     return h;
   });
@@ -1549,6 +1553,8 @@ function renderPortfolioHealthCard() {
   const sectorEntries = Object.entries(sectorMap).sort((a, b) => b[1] - a[1]);
   const largestSectorPct  = sectorEntries[0] ? sectorEntries[0][1] / totalVal * 100 : 0;
   const largestSectorName = sectorEntries[0]?.[0] || '';
+  const cappedSector = sectorEntries.find(([sec]) => holdings.some(h => h.sector === sec && sectorCapApplies(h)));
+  const cappedSectorPct = cappedSector ? cappedSector[1] / totalVal * 100 : 0;
 
   // ── 2. تركيز الحيازات ──────────────────────────────────────
   const sorted = [...holdings]
@@ -1641,10 +1647,11 @@ function renderPortfolioHealthCard() {
   // «صحة المحفظة» المعروض، فكان التناقض يظهر للمالك في بطاقتين متجاورتين.
   // المرجع: سقف أعلى فئة (أ) 15% للسهم الواحد، وم.28 للقطاع.
   const _capA = (typeof CAT === 'object' && CAT && CAT.A) ? CAT.A.cap : 15;
-  if (top1Pct > _capA * 2 || top3Pct > 65 || largestSectorPct > 30) {
+  const top1IsEtf = assetMeta(holdings.find(h => h.ticker === top1Name)).etf;
+  if ((!top1IsEtf && top1Pct > _capA * 2) || top3Pct > 65 || cappedSectorPct > 30) {
     bScore = 'red';    bLabel = 'تركيز مرتفع جداً';
     bDetail = `أكبر سهم (${_top1NameE}): ${top1Pct.toFixed(1)}% · أكبر 3: ${top3Pct.toFixed(1)}% · أكبر قطاع: ${largestSectorPct.toFixed(1)}%`;
-  } else if (top1Pct > _capA || top3Pct > 50 || largestSectorPct > 25) {
+  } else if ((!top1IsEtf && top1Pct > _capA) || top3Pct > 50 || cappedSectorPct > 25) {
     bScore = 'yellow'; bLabel = 'تركيز مرتفع';
     bDetail = `أكبر سهم (${_top1NameE}): ${top1Pct.toFixed(1)}% · أكبر قطاع (${_largSecE}): ${largestSectorPct.toFixed(1)}%`;
   } else {
@@ -1732,9 +1739,9 @@ function renderPortfolioHealthCard() {
   // T3: تركيز أكبر سهم
   // 2026-08-23: العتبات كانت 30%/20% وهي أعلى من السقف الدستوري نفسه —
   // فكان السهم عند 18% «سليماً» هنا و«كاسراً للسقف» في البطاقة المجاورة.
-  if (top1Pct > CAT.A.cap + CAP_BUFFER)
+  if (!assetMeta(holdings.find(h => h.ticker === top1Name)).etf && top1Pct > CAT.A.cap + CAP_BUFFER)
     tips.push({ lvl:'red',    txt: `${_top1NameE} يشكل ${top1Pct.toFixed(1)}% — فوق أعلى سقف فئة (${CAT.A.cap}%، م.25). خفّضه لإرجاع الوزن إلى سقف فئته` });
-  else if (top1Pct > CAT.A.cap - 2)
+  else if (!assetMeta(holdings.find(h => h.ticker === top1Name)).etf && top1Pct > CAT.A.cap - 2)
     tips.push({ lvl:'yellow', txt: `${_top1NameE} يشكل ${top1Pct.toFixed(1)}% — يقترب من أعلى سقف فئة. راجع فئته في محرّك القرار` });
 
   // T4: تركيز قطاعي
@@ -1747,7 +1754,7 @@ function renderPortfolioHealthCard() {
   // عن منطقة «وقف الإضافة» كلياً. والمحرّك وصفحة الأهداف على 27.5 —
   // فالثلاثة كانوا يتناقضون. المصدر الآن `sectorBandOf` في الدستور.
   const _secBandTip = (typeof sectorBandOf === 'function') ? sectorBandOf(largestSectorPct) : null;
-  if (_secBandTip && largestSectorPct > 25) {
+  if (_secBandTip && largestSectorPct > 25 && holdings.some(h => h.sector === largestSectorName && sectorCapApplies(h))) {
     const _lvl = (_secBandTip.action === 'correct' || _secBandTip.action === 'stopAdd')
                ? 'red' : 'yellow';
     tips.push({ lvl: _lvl,
@@ -1947,6 +1954,8 @@ function renderDiversificationCard() {
   const diworseNote = n > 30
     ? noteHtml('💡', `<strong>ملاحظة الإدارة:</strong> ${n} سهماً — عدد كبير يرفع تعقيد المتابعة (Lynch: diworsification). تأكد أن كل مركز مدروس وتعرفه جيداً.`, 'warn')
     : '';
+  const foreignPct = holdings.reduce((sum, h) => sum + (assetMeta(h).foreign
+    ? +h.shares * +h.current_price : 0), 0) / totalVal * 100;
 
   // تنبيه الارتباط بالوكالة — تنويع اسمي لا فعلي (قطاع مهيمن بأسهم مترابطة)
   const corrNote = corrWarn
@@ -2113,6 +2122,7 @@ function renderDiversificationCard() {
       <!-- النصيحة -->
       ${noteHtml(zoneIcon, advice, zoneState)}
       ${corrNote}
+      ${noteHtml('🌍', `السعودية ${(100 - foreignPct).toFixed(1)}%، عالمي ${foreignPct.toFixed(1)}%. صندوق الأسهم العالمي يحمل شركات وقطاعات متعددة داخله. عدد الأصول الظاهر هنا يحسب الصندوق أصلا واحدا.`, '')}
       ${diworseNote}
     </div>`;
 }
@@ -3314,7 +3324,7 @@ function renderTable() {
       <td ${ed('holdings',h.id,'sector','text',h.sector||'','text-muted small')}>${esc(h.sector || '—')}</td>
       <td ${ed('holdings',h.id,'shares','number',h.shares)}>${formatShares(h.shares)}</td>
       <td ${ed('holdings',h.id,'avg_price','number',h.avg_price)}>${formatSAR(h.avg_price)}</td>
-      <td ${ed('holdings',h.id,'current_price','number',h.current_price)}>${staleBadge}${formatSAR(h.current_price)}</td>
+      <td ${ed('holdings',h.id,'current_price','number',h.current_price)}>${staleBadge}${formatSAR(h.current_price)}${assetMeta(h).foreign ? `<br><small class="text-muted">${_priceDetails[h.ticker] ? `${esc(String(_priceDetails[h.ticker].quote))} ` : ''}${esc(h.quote_currency || 'USD')} · ${esc(h.quote_symbol || h.ticker)}</small>` : ''}</td>
       <td class="num">${formatSAR(cost)}</td>
       <td class="num bold">${formatSAR(value)}</td>
       <td class="num ${cls}">${formatSAR(pnl,true)}<br><span class="small">${(pnl>=0?'+':'')}${pnlP.toFixed(2)}%</span></td>

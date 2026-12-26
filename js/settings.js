@@ -1935,9 +1935,11 @@ async function exportMonthlyReviewMD() {
         .map(([sec, val]) => {
           const w = totalMkt > 0 ? val / totalMkt * 100 : 0;
           const t = secTgtMap[sec];
+          const secHoldings = holdings.filter(h => (h.sector || 'غير مصنف') === sec);
+          const exempt = secHoldings.length && secHoldings.every(h => assetMeta(h).etf);
           return [sec, String(holdings.filter(h => (h.sector || 'غير مصنف') === sec).length),
                   SAR(val), PCT(w), t != null ? PCT(t) : 'بلا هدف',
-                  w > 26.25 ? '🔴 كسر سقف 25%' : w > 25 ? '🟡 داخل منطقة السماح' : '✅'];
+                  exempt ? 'ETF مستثنى' : w > 26.25 ? '🔴 كسر سقف 25%' : w > 25 ? '🟡 داخل منطقة السماح' : '✅'];
         });
       p(mdTable(['القطاع', 'عدد الأسهم', 'القيمة السوقية', '% من المحفظة', 'الهدف%', 'مقابل سقف 25%'], secRows));
       {
@@ -4473,7 +4475,8 @@ async function exportMonthlyReviewMD() {
       // decision-engine.js:168 و targets.js:127 و watchlist.js:21 — فيقرأ سقفها 7%
       // بدل 12% ويُصدر أمر بيع لسهم ممتثل. العلم اليدوي يتقدّم على الافتراض.
       // v3.0: الفئة تُحسب من أرقام السهم المحفوظة في بطاقته (م.25)
-      const catOfC = tk => classifyStock(deCfgC[tk] || {});
+      const catOfC = tk => assetMeta(holdings.find(h => h.ticker === tk) || { ticker: tk }).etf
+        ? { known: true, cap: 100, short: 'ETF' } : classifyStock(deCfgC[tk] || {});
 
       // ① سقف الفئة لكل سهم
       if (holdings.length && gm > 0) {
@@ -4572,9 +4575,11 @@ async function exportMonthlyReviewMD() {
         }
 
         // ④ السوق 100% سعودي
-        addCheck('المحفظة 100% سعودية بقرار المالك — لا تُنتقد لغياب التنويع الجغرافي', 'م.9',
-          '✅ ممتثل (قرار مالك)',
-          `${nH} سهماً كلها في تاسي. هذا قيد مقصود ومُعلَن، لا يُطرح كخلل.`);
+        const foreignValue = holdings.reduce((sum, h) => sum +
+          (assetMeta(h).foreign ? +h.shares * +h.current_price : 0), 0);
+        addCheck('التوزيع الجغرافي للمحفظة', 'م.9', 'معلومة',
+          'السعودية ' + PCT((gm - foreignValue) / gm * 100)
+          + '، العالمي ' + PCT(foreignValue / gm * 100) + '.');
       } else {
         addCheck('الأسقف الوزنية والقطاعية وحجم المحفظة', '§1', '⚠️ غير قابل للفحص',
           'لا توجد حيازات أو أن إجمالي القيمة السوقية = 0.');

@@ -135,7 +135,12 @@
               <option value="">— اختر القطاع —</option>
             </select>
           </div>
+          <div class="form-group"><label>السوق</label><select id="s-market" onchange="onAssetInput()"><option value="saudi">السعودية</option><option value="global">عالمي</option></select></div>
+          <div class="form-group"><label>نوع الأصل</label><select id="s-asset-type" onchange="onAssetInput()"><option value="stock">سهم</option><option value="etf">صندوق ETF</option></select></div>
+          <div class="form-group"><label>رمز السعر لدى Yahoo</label><input id="s-quote-symbol" placeholder="VWRA.L"></div>
+          <div class="form-group"><label>عملة السعر</label><select id="s-quote-currency"><option>SAR</option><option>USD</option><option>EUR</option><option>GBP</option></select></div>
         </div>
+        <p class="small text-muted">أسعار المعاملات وقيمة المحفظة تُسجل بالريال. سعر السوق الأجنبي يتحول إلى الريال عند التحديث.</p>
         <div class="mt-4 flex gap-3" style="justify-content:flex-end">
           <button type="reset" class="btn btn-secondary" onclick="resetForm()">إعادة تعيين</button>
           <button type="submit" class="btn btn-primary" id="add-btn">إضافة السهم</button>
@@ -181,13 +186,13 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.3/dist/umd/supabase.js"></script>
   <script src="js/supabase.js?v=20260826b"></script>
   <script src="js/auth.js?v=20261210-pin3"></script>
-  <script src="js/utils.js?v=20261129d"></script>
-  <script src="js/constitution.js?v=20261129b"></script>
+  <script src="js/utils.js?v=20261226-global1"></script>
+  <script src="js/constitution.js?v=20261226-global1"></script>
   <script src="js/constitution-data.js?v=20260826b"></script>
   <script src="js/tadawul-data.js?v=20260826b"></script>
   <script src="js/declutter.js?v=20260827a"></script>
   <script src="js/navtoggle.js?v=20260826b"></script>
-  <script src="js/tickerdb.js?v=20260826b"></script>
-  <script src="js/userdb.js?v=20260827a"></script>
+  <script src="js/tickerdb.js?v=20261226-global1"></script>
+  <script src="js/userdb.js?v=20261226-global1"></script>
 </body>
 </html>

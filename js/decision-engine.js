@@ -162,6 +162,7 @@ const SUSTAIN_METRIC = {
 
 // النوع الفعلي = override يدوي إن وجد، وإلا المستنتج من القطاع
 function assetTypeOf(h) {
+  if (assetMeta(h).etf) return 'etf';
   const cfg = engineCfg[h.ticker] || {};
   return cfg.assetType || classifyAsset(h.sector);
 }
@@ -217,6 +218,7 @@ function tadawulInputsFor(ticker, price) {
 }
 
 function categoryOf(h) {
+  if (assetMeta(h).etf) return { known: true, cat: 'ETF', cap: 100, short: 'ETF', label: 'صندوق ETF', missing: [] };
   const ti  = tadawulInputsFor(h.ticker, +h.current_price || 0);
   const raw = { ...classifyStock(ti.merged), tadawul: ti };
   if (!raw.known) return raw;                       // غير مصنَّف — لا تعليق له
@@ -712,7 +714,9 @@ function evaluateHolding(h, ctx) {
   const targetWeight = hasExplicitTarget ? (zeroTarget ? 0 : +tgt.target_pct) : null;
 
   const zones = priceZonesOf(h);      // خطة الأسعار من المهام (أو null)
-  const sus = sustainabilityOf(h);
+  const sus = assetMeta(h).etf
+    ? { status: 'na', note: 'صندوق تراكمي، فحص استمرارية التوزيع لا ينطبق' }
+    : sustainabilityOf(h);
   const priceOk = price > 0 && +h.shares > 0; // حارس: بلا سعر/أسهم لا تُبنى إشارة سعرية
   const gaps = [];
   if (!priceOk) gaps.push('السعر الحالي');
@@ -774,6 +778,11 @@ function evaluateHolding(h, ctx) {
       reason: `قرار تصفية صريح منك: ${src} → المطلوب بيع كامل المركز (${formatNum(base.shares)} سهماً، ${formatNum(base.value)} ر.س). `
         + `المحرّك لا يناقش هذا القرار ولا يوازنه بالقيمة العادلة — هو قرارك لا استنتاجه. `
         + `لإلغائه: امسح خانة الهدف (لا تكتب صفراً) أو أغلق مهمة التصفية.` };
+  }
+
+  if (assetMeta(h).etf) {
+    return { ...base, action: 'hold', label: 'احتفظ', priority: 9, severity: 'green',
+      reason: 'صندوق أسهم عالمي تراكمي. يراجع وزنه المستهدف وسعره وبيانات الصندوق. لا تطبق عليه بوابة استمرارية التوزيع للشركات.' };
   }
 
   // ── P0.5: حارس السعر — يسبق كل إشارة سعرية بما فيها triggers ─────────
@@ -1055,6 +1064,7 @@ function prepareDecisionData({
   }
 
   holdings = rH.data || [];
+  holdings.forEach(h => { h.sector = assetMeta(h).sector || h.sector; });
   stockTargets = {};
   (rT.data || []).forEach(r => { stockTargets[r.ticker] = r; });
   sectorTargets = {};
@@ -2097,7 +2107,7 @@ function buildTargetPlan(valAware) {
       // م.28 — قطاع بين 27.5% و30%: «وقف الإضافة للقطاع». التجميع هنا
       // يزيد تركيزاً بلغ نطاق الوقف، فيُؤجَّل ويُعلَن سببه القطاعي.
       const secPctNow = _sectorPctOf(r.sector, total);
-      const secBand = sectorBandOf(secPctNow);
+      const secBand = sectorBandOf(sectorCapApplies(r) ? secPctNow : 0);
       if (secBand.action === 'stopAdd' || secBand.action === 'correct') {
         out.deferredSar += sar;
         out.deferred.push(mk({ sar, shares, gapPct,
@@ -2626,6 +2636,9 @@ function renderSectorCheck(totalValue) {
   // واحداً غير متدرّج فوق 27.5 — فلا يُفرَّق بين وقفِ إضافةٍ وتصحيحٍ واجب،
   // وهما إجراءان مختلفان تماماً. و`sectorBandOf` كانت تُستعمل في موضع واحد.
   const banded   = rows.map(r => ({ ...r, band: sectorBandOf(r.pct) }));
+  banded.forEach(r => {
+    if (!holdings.some(h => h.sector === r.sec && sectorCapApplies(h))) r.band = sectorBandOf(0);
+  });
   const breaches = banded.filter(r => r.band.action === 'stopAdd' || r.band.action === 'correct');
   const notices  = banded.filter(r => r.band.action === 'notify');
 

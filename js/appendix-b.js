@@ -155,7 +155,10 @@ function apxDiversity(rows) {
   const bySec = {};
   rows.forEach(r => { const s = r.sector || 'غير مصنّف'; bySec[s] = (bySec[s] || 0) + r.value; });
   const sectors = Object.keys(bySec).length;
-  const topSecPct = Math.max(...Object.values(bySec)) / total * 100;
+  const cappedSectors = Object.entries(bySec).filter(([s]) =>
+    rows.some(r => (r.sector || 'غير مصنف') === s &&
+      (typeof sectorCapApplies === 'function' ? sectorCapApplies(r) : r.ticker !== 'VWRA')));
+  const topSecPct = cappedSectors.length ? Math.max(...cappedSectors.map(([, v]) => v)) / total * 100 : 0;
 
   // م.29: 12–18 سهماً هو المدى المقبول ⇒ الكاملة عند 12 فعّالاً فأكثر
   const sCount = apxLin(nEff, 5, 12);

@@ -321,5 +321,11 @@ const OFFICIAL_TICKERS = {
 
 // بحث بالرمز — يرجع {name, sector} أو null
 function lookupTicker(ticker) {
-  return OFFICIAL_TICKERS[String(ticker).trim()] || null;
+  const t = String(ticker).trim().toUpperCase();
+  if (t === 'VWRA') return {
+    name: 'Vanguard FTSE All-World UCITS ETF (Acc)',
+    sector: GLOBAL_EQUITY_SECTOR, market: 'global', asset_type: 'etf',
+    quote_symbol: 'VWRA.L', quote_currency: 'USD'
+  };
+  return OFFICIAL_TICKERS[t] || null;
 }

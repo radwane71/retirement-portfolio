@@ -1516,6 +1516,18 @@ async function recomputeHoldingFromTx(userId, ticker) {
   const { data: existing } = await supabaseClient
     .from('holdings').select('id, current_price, sector')
     .eq('user_id', userId).eq('ticker', ticker).maybeSingle();
+  const { data: registered } = await supabaseClient.from('user_stocks')
+    .select('name,sector,market,asset_type,quote_symbol,quote_currency')
+    .eq('user_id', userId).eq('ticker', ticker).maybeSingle();
+  const known = typeof lookupTicker === 'function' ? lookupTicker(ticker) : null;
+  const source = registered || known || {};
+  const meta = assetMeta({ ticker, ...source });
+  const assetFields = {
+    sector: meta.sector || source.sector || existing?.sector || 'غير مصنف',
+    market: meta.market, asset_type: meta.etf ? 'etf' : 'stock',
+    quote_symbol: source.quote_symbol || (ticker === 'VWRA' ? 'VWRA.L' : ticker + '.SR'),
+    quote_currency: source.quote_currency || (ticker === 'VWRA' ? 'USD' : 'SAR'),
+  };
 
   if (totalShares <= 0) {
     // السهم بيع بالكامل — احذفه من المحفظة
@@ -1525,6 +1537,7 @@ async function recomputeHoldingFromTx(userId, ticker) {
     await supabaseClient.from('holdings').update({
       shares:    +totalShares.toFixed(6),
       avg_price: +avgPrice.toFixed(4),
+      ...assetFields,
     }).eq('id', existing.id);
   } else {
     // سهم جديد — أضفه
@@ -1542,6 +1555,7 @@ async function recomputeHoldingFromTx(userId, ticker) {
       shares:       +totalShares.toFixed(6),
       avg_price:    +avgPrice.toFixed(4),
       current_price: +avgPrice.toFixed(4),
+      ...assetFields,
     }]);
   }
 }

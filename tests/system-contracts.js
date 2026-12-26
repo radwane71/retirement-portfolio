@@ -83,7 +83,7 @@ for (const asset of ['utils', 'constitution']) {
     if (m) versions.set(file, m[1]);
   }
   test(`إصدار ${asset}.js موحّد في ${versions.size} صفحة`, new Set(versions.values()).size === 1);
-  const expected = asset === 'utils' ? '20261129d' : '20261129b';
+  const expected = '20261226-global1';
   test(`${asset}.js يحمل إصدار النشرة الحالية`, [...versions.values()].every(v => v === expected));
 }
 

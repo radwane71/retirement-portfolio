@@ -13,6 +13,9 @@ let zeroTargets = new Set();   // رموز هدفها صفر بقرار صريح
 function isZeroTarget(ticker) { return zeroTargets.has(ticker); }
 let stockZones    = {};   // ticker → { entry_price, exit_price }
 let sectorTargets = {};   // sector → target_pct
+let marketQuotes = {};    // planned global ticker -> { quote, currency, sar, rate }
+let marketFundFacts = {};
+let marketFundFetchedAt = '';
 let taskMap       = {};   // ticker → latest active task
 let taskZonesMap  = {};   // ticker → { accumulate_at, trim_from, liquidate_above }
 let totalValue    = 0;
@@ -179,9 +182,33 @@ function tgCategoryInputs(ticker) {
   return merged;
 }
 function tgCategoryOf(ticker) { return classifyStock(tgCategoryInputs(ticker)); }
+function tgAsset(ticker) {
+  return assetMeta(userStocks.find(s => s.ticker === ticker)
+    || holdings.find(h => h.ticker === ticker) || { ticker });
+}
+function tgSectorExempt(sector) {
+  const rows = [...userStocks, ...holdings].filter(s => tgAsset(s.ticker).sector === sector);
+  return rows.length > 0 && rows.every(s => tgAsset(s.ticker).etf);
+}
+function tgFundFactsHtml(ticker) {
+  const facts = marketFundFacts[ticker];
+  if (!facts || facts.kind !== 'etf') return '<small class="text-muted">بيانات الصندوق غير متاحة من مزود الأسعار</small>';
+  const sectors = (Array.isArray(facts.sectorWeightings) ? facts.sectorWeightings : []).flatMap(row =>
+    Object.entries(row).map(([name, weight]) => `${esc(name)} ${(Number(weight) * 100).toFixed(1)}%`));
+  const top = (Array.isArray(facts.topHoldings) ? facts.topHoldings : []).map(h => `${esc(h.name || h.symbol || '-')}: ${h.weight != null ? (h.weight * 100).toFixed(1) + '%' : '-'}`);
+  return `<details><summary>بيانات الصندوق ⚠️</summary><small>
+    المصدر Yahoo ${esc(marketFundFetchedAt.slice(0, 10))}<br>
+    الرسوم: ${facts.expenseRatio != null ? (facts.expenseRatio * 100).toFixed(2) + '%' : 'غير متاحة'}<br>
+    صافي الأصول: ${facts.totalAssets != null ? esc(String(facts.totalAssets)) : 'غير متاح'}<br>
+    NAV: ${facts.nav != null ? esc(String(facts.nav)) : 'غير متاح'} ${esc(facts.currency || '')}<br>
+    القطاعات الداخلية: ${sectors.length ? sectors.join('، ') : 'غير متاحة'}<br>
+    أكبر الحيازات: ${top.length ? top.join('، ') : 'غير متاحة'}
+  </small></details>`;
+}
 // السقف = سقف الفئة. غير المصنَّف يأخذ سقف أعلى فئة **مؤقتاً** حتى تكتمل
 // بياناته — لأن فرض سقف أدنى بسبب نقصٍ عند المحرّك معاقبةٌ للمالك (م.21).
 function tgCapOf(ticker) {
+  if (tgAsset(ticker).etf) return 100;
   const c = tgCategoryOf(ticker);
   return c.known ? c.cap : TG_CAP_UNKNOWN;
 }
@@ -383,6 +410,23 @@ async function loadAll() {
 
   userStocks = usRes.data || [];
   holdings   = hRes.data || [];
+  holdings.forEach(h => { h.sector = tgAsset(h.ticker).sector || h.sector; });
+  const plannedGlobal = userStocks.filter(s => tgAsset(s.ticker).foreign
+    && !holdings.some(h => h.ticker === s.ticker)).map(s => s.ticker);
+  marketQuotes = {};
+  marketFundFacts = {};
+  marketFundFetchedAt = '';
+  if (plannedGlobal.length) {
+    try {
+      const { data: quotes, error } = await supabaseClient.functions.invoke('update-prices',
+        { body: { tickers: plannedGlobal, etfFacts: true } });
+      if (!error && quotes?.priceDetails) marketQuotes = quotes.priceDetails;
+      if (!error && quotes?.fundamentals?.bySymbol) {
+        marketFundFacts = quotes.fundamentals.bySymbol;
+        marketFundFetchedAt = quotes.fundamentals.fetchedAt || '';
+      }
+    } catch (e) { console.warn('Global quote unavailable', e); }
+  }
   engineCfg  = (engRes && typeof engRes === 'object') ? engRes : {};
 
   // حساب إجمالي قيمة المحفظة
@@ -396,6 +440,12 @@ async function loadAll() {
   });
   sectorTargets = {};
   (secRes.data || []).forEach(r => { sectorTargets[r.sector] = +r.target_pct; });
+  if (sectorTargets[GLOBAL_EQUITY_SECTOR] == null) {
+    const globalEtfTarget = [...new Set([...userStocks, ...holdings].map(s => s.ticker))]
+      .filter(t => tgAsset(t).sector === GLOBAL_EQUITY_SECTOR)
+      .reduce((sum, t) => sum + (stockTargets[t] || 0), 0);
+    if (globalEtfTarget) sectorTargets[GLOBAL_EQUITY_SECTOR] = globalEtfTarget;
+  }
 
   // قائمة أهداف الصفر المقصودة (فشل التحميل = لا أصفار مقصودة، وهو الجانب الآمن)
   try {
@@ -484,7 +534,7 @@ function getSectorWeight(sector) {
   if (!totalValue) return 0;
   let val = 0;
   holdings.forEach(h => {
-    const sec = (h.sector || '').trim() || 'غير مصنف';
+    const sec = tgAsset(h.ticker).sector || (h.sector || '').trim() || 'غير مصنف';
     if (sec === sector) val += +h.shares * +h.current_price;
   });
   return val / totalValue * 100;
@@ -789,7 +839,8 @@ function renderStockTargets() {
       mergedVal ? `${fmtZone(mergedVal)} ${srcTag(!!taskVal)}` : fmtZone(mergedVal);
 
     // م.25: الوسم يذكر الفئة والسقف معاً — الرقم بلا فئته لا يُفسَّر
-    const _c = tgCategoryOf(s.ticker);
+    const _c = tgAsset(s.ticker).etf
+      ? { known: true, short: 'ETF', cap: 100 } : tgCategoryOf(s.ticker);
     const capNote = _c.known
       ? `الفئة ${_c.short} — السقف ${_c.cap}%`
       : `❌ غير مصنَّف — ${_c.missing.join('، ')} (م.20)`;
@@ -802,8 +853,8 @@ function renderStockTargets() {
 
     return `<tr class="${al.rowCls || ''}">
       <td>${taskBadgeHtml(s.ticker)}</td>
-      <td><strong class="text-accent">${esc(s.ticker)}</strong></td>
-      <td>${esc(s.name)}</td>
+      <td><strong class="text-accent">${esc(s.ticker)}</strong>${tgAsset(s.ticker).foreign ? '<br><small>عالمي</small>' : ''}</td>
+      <td>${esc(s.name)}${marketQuotes[s.ticker] ? `<br><small>⚠️ ${esc(String(marketQuotes[s.ticker].quote))} ${esc(marketQuotes[s.ticker].currency)} = ${formatSAR(marketQuotes[s.ticker].sar)}</small>` : ''}${tgAsset(s.ticker).etf && tgAsset(s.ticker).foreign ? tgFundFactsHtml(s.ticker) : ''}</td>
       <td class="small text-muted">${esc(s.sector)}</td>
       <td>${zoneCell(zone.entry_price, tz.accumulate_at)}</td>
       <td class="text-accent">${fmtZone(tz.trim_from)}</td>
@@ -899,9 +950,10 @@ function renderSectorTargets() {
     const target       = sectorTargets[sec] || 0;
     const current      = getSectorWeight(sec);
     const al           = alertStatus(current, target);
-    const capLimit     = TG_CAP_SECTOR + TG_SECTOR_BUFFER;
+    const exempt       = tgSectorExempt(sec);
+    const capLimit     = exempt ? Infinity : TG_CAP_SECTOR + TG_SECTOR_BUFFER;
     const capBreachNow = current > capLimit;    // تنبيه عرضي (الفلتر 4) — لا يغيّر حساباً
-    const capBreachTgt = target  > capLimit;
+    const capBreachTgt = !exempt && target > capLimit;
 
     return `<tr class="${al.rowCls || ''}">
       <td><strong>${esc(sec)}</strong></td>
@@ -914,8 +966,10 @@ function renderSectorTargets() {
       <td class="wcell">
         <div class="wcell-num num bold ${al.cls}">${current.toFixed(2)}%<span class="wcell-tgt small text-muted"> / هدف ${target ? target + '%' : '—'}</span></div>
         ${weightMeterHtml({
-          current, target, cap: TG_CAP_SECTOR, scale: _secScaleMax, state: al.state,
-          title: `وزن القطاع ${current.toFixed(2)}% · الهدف ${target || 0}% · السقف الدستوري ${TG_CAP_SECTOR}% (+${TG_SECTOR_BUFFER} سماح)`,
+          current, target, cap: exempt ? 100 : TG_CAP_SECTOR, scale: _secScaleMax, state: al.state,
+          title: exempt
+            ? `وزن القطاع ${current.toFixed(2)}% · الهدف ${target || 0}% · صندوق ETF مستثنى من سقف القطاع`
+            : `وزن القطاع ${current.toFixed(2)}% · الهدف ${target || 0}% · السقف الدستوري ${TG_CAP_SECTOR}% (+${TG_SECTOR_BUFFER} سماح)`,
         })}
       </td>
       <td class="stcell">${tagHtml(al.icon, al.label, al.state || '')}${capBreachNow ? tagHtml('⛔', `فوق سقف ${TG_CAP_SECTOR}%`, 'bad') : ''}</td>
@@ -988,7 +1042,7 @@ function renderTargetsSummary() {
   const secBreaks = [];
   [...secSet].forEach(sec => {
     const w = getSectorWeight(sec);
-    if (w > TG_CAP_SECTOR + TG_SECTOR_BUFFER) secBreaks.push({ sec, w });
+    if (!tgSectorExempt(sec) && w > TG_CAP_SECTOR + TG_SECTOR_BUFFER) secBreaks.push({ sec, w });
   });
 
   const disciplinePct = withTarget > 0 ? inTarget / withTarget * 100 : 0;
@@ -1121,7 +1175,7 @@ function collectSectorCapViolations() {
     const el = document.getElementById(id);
     if (!el) return;
     const value = +(el.value || 0);
-    if (value > TG_CAP_SECTOR + TG_CAP_EPS) out.push({ key: sec, value, cap: TG_CAP_SECTOR, el });
+    if (!tgSectorExempt(sec) && value > TG_CAP_SECTOR + TG_CAP_EPS) out.push({ key: sec, value, cap: TG_CAP_SECTOR, el });
   });
   return out;
 }
@@ -1657,6 +1711,7 @@ function runRebalancing(review = null) {
       if (+z.entry_price > 0)        { refPrice = +z.entry_price; refSrc = 'سعر دخولك المستهدف'; }
       else if (+tz.accumulate_at > 0){ refPrice = +tz.accumulate_at; refSrc = 'سعر التجميع من المهام'; }
       else if (+fv > 0)              { refPrice = +fv; refSrc = 'القيمة العادلة'; }
+      else if (marketQuotes[sk.ticker]?.sar > 0) { refPrice = marketQuotes[sk.ticker].sar; refSrc = 'السعر المحول إلى الريال'; }
       const savedTarget = stockTargets[sk.ticker] || 0;
       const capPct      = tgCapOf(sk.ticker);
       const _ovrP       = tgOverrideStatus();              // م.31 — انظر التعليق عند المملوك
