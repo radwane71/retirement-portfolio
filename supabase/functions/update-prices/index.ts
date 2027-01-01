@@ -454,15 +454,20 @@ Deno.serve(async (req) => {
 
     // ── جلب الأسعار ──────────────────────────────────────────────
     // AUDIT-FIX: crumb قد يحمل محارف خاصة تكسر الـ URL — يُرمَّز دائماً
-    const yahooUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${symbols}&fields=regularMarketPrice${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
+    const yahooUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${symbols}&fields=regularMarketPrice,currency${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ''}`
     const yRes = await fetch(yahooUrl, {
       headers: { 'User-Agent': UA, ...(cookie ? { Cookie: cookie } : {}) }
     })
     console.log('yahoo status:', yRes.status)
 
     const quotes = yRes.ok ? ((await yRes.json())?.quoteResponse?.result ?? []) : []
-    // The chart endpoint remains useful when the batch quote endpoint rejects a request.
-    const missing = [...allTickerSet].filter(t => !quotes.some((q: any) => q.symbol === quoteOf(t)))
+    // A batch row without currency or a usable price still needs chart fallback.
+    const usableQuote = (q: any, ticker: string) =>
+      q?.symbol === quoteOf(ticker) && q.currency === currencyOf(ticker) &&
+      typeof q.regularMarketPrice === 'number' && Number.isFinite(q.regularMarketPrice) &&
+      q.regularMarketPrice > 0 && q.regularMarketPrice <= 1_000_000
+
+    const missing = [...allTickerSet].filter(t => !quotes.some((q: any) => usableQuote(q, t)))
     const chartQuotes = await pool(missing.slice(0, FUND_MAX_TICKERS), FUND_CONCURRENCY, async t => {
       const symbol = quoteOf(t)
       try {
@@ -498,12 +503,10 @@ Deno.serve(async (req) => {
 
     for (const ticker of allTickerSet) {
       const symbol = quoteOf(ticker)
-      const q = quotes.find((item: any) => item.symbol === symbol)
-      const price = q?.regularMarketPrice
+      const q = quotes.find((item: any) => usableQuote(item, ticker))
       const currency = currencyOf(ticker)
-      // M-11: reject missing, zero, negative, or implausibly large prices (data errors / pending splits)
-      if (!q || q.currency !== currency || !rates[currency]
-          || typeof price !== 'number' || !Number.isFinite(price) || price <= 0 || price > 1_000_000) continue
+      if (!q || !rates[currency]) continue
+      const price = q.regularMarketPrice
       const sar = Math.round(price * rates[currency] * 10000) / 10000
       prices[ticker] = sar
       priceDetails[ticker] = { symbol, currency, quote: price, rate: rates[currency], sar, source: 'yahoo' }
